@@ -1,6 +1,6 @@
 # Task triển khai FlowSense AR
 
-**Đã xong Milestone 1, 2, 3 & 4.** Tiếp theo là **M5 — Demo Polish** (Offline SW, `InferenceMonitor`, hoàn thiện demo).
+**Đã hoàn thành toàn bộ Milestone 1 → 5.** Sẵn sàng kiểm thử cuối và nộp bài hackathon.
 
 | Milestone | Kết quả cần đạt | Trạng thái |
 | --- | --- | --- |
@@ -8,7 +8,7 @@
 | [M2 · Visual Inventory](milestone-2-visual-inventory.md) | Thu thập nguyên liệu khi quét và giữ danh sách qua reload. | Hoàn thành |
 | [M3 · Gemini Nano](milestone-3-gemini-nano.md) | Thay đổi inventory và nhận gợi ý mới từ Nano khi mất mạng. | Hoàn thành |
 | [M4 · Gemini Cloud](milestone-4-gemini-cloud.md) | Tạo meal plan ban đầu và cooking plan cuối từ ngữ cảnh của phiên. | Hoàn thành |
-| [M5 · Demo Polish](milestone-5-demo-polish.md) | Demo trọn luồng online và offline với telemetry thực tế. | Đang làm |
+| [M5 · Demo Polish](milestone-5-demo-polish.md) | Demo trọn luồng online và offline với telemetry thực tế. | Hoàn thành |
 
 Dùng mã như `M1.2` để giao task cho agent. Cuối mỗi milestone, chạy `npm run typecheck`, `npm run lint` và `npm run build`, rồi kiểm tra tiêu chí hoàn thành trong checklist tương ứng trước khi chuyển tiếp.
 

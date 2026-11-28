@@ -1,56 +1,59 @@
 # FlowSense AR
 
-FlowSense AR là ứng dụng web giúp bạn lên thực đơn dựa trên nguyên liệu thực sự có sẵn. Bạn bắt đầu với một danh sách mua sắm, dùng camera để ghi nhận nguyên liệu, rồi điều chỉnh món ăn và lên kế hoạch nấu.
+FlowSense AR is a Next.js (App Router, TypeScript, Tailwind CSS) web application built for the **#BuildHybridAI 2026 Firebase Hackathon**, combining real-time local computer vision, on-device Gemini Nano reasoning, and cloud-based Gemini planning into one continuous meal preparation workflow:
 
-> **Bản hiện tại đang ở Milestone 1.** Bạn có thể mở và tắt camera tại `/scan`. Camera preview đã được thử trên điện thoại qua ngrok. Nhận diện nguyên liệu, khung AR, kho nguyên liệu và các tính năng Gemini đang nằm trong lộ trình.
+**PLAN → MARKET → ADAPT → COOK**
 
-## Luồng sử dụng dự kiến
+## Architecture
 
-| Bước | Bạn có thể làm gì |
-| --- | --- |
-| **Plan** | Nh?p ngu?i an v� t�y ch?n. Gemini Cloud t?o th?c don v� danh s�ch mua s?m. |
-| **Sense** | Lia camera qua nguy�n li?u. MediaPipe nh?n di?n realtime, hi?n th? AR v� thu th?p inventory. |
-| **Adapt** | Gemini Nano so s�nh inventory th?c t? v?i plan � g?i � thay th?, offline OK. |
+```text
+┌─────────────────────┐      IndexedDB       ┌──────────────────────┐
+│  /plan (Cloud AI)   │ ─── saveMealPlan ──▶ │   /scan (Market AR)  │
+│  ONLY_IN_CLOUD      │                      │  MediaPipe Lite0/2   │
+│  App Check Enabled  │                      │  IoU Tracker + HUD   │
+└─────────────────────┘                      └──────────────────────┘
+                                                        │
+                                                 saveInventory()
+                                                        ▼
+┌─────────────────────┐      IndexedDB       ┌──────────────────────┐
+│  /cook (Cloud AI)   │ ◀── saveAdaptation ─ │  /adapt (On-Device)  │
+│  ONLY_IN_CLOUD      │                      │  ONLY_ON_DEVICE      │
+│  Plan + Inv + Adapt │                      │  (or PREFER_ON_DEVICE│
+└─────────────────────┘                      └──────────────────────┘
+```
 
+- **Local Vision:** `@mediapipe/tasks-vision` (`EfficientDet-Lite0` for realtime AR + `EfficientDet-Lite2` for 1-frame Focus Scan) behind the `FoodDetector` interface, with IoU tracking (`0.35`, `300ms` persistence, `750ms` lock) and a HiDPI `requestAnimationFrame` HUD (`LERP 0.25`).
+- **Persistent Inventory:** Canonical ingredient deduplication and user-confirmed quantities stored in IndexedDB (`nutrisight-ar`).
+- **Hybrid AI Router (`src/lib/ai-router.ts`):**
+  - `generateInitialPlan`: `InferenceMode.ONLY_IN_CLOUD` + Firebase App Check (`ReCaptchaEnterpriseProvider`)
+  - `adaptMenuLocally`: `InferenceMode.ONLY_ON_DEVICE` (with optional `PREFER_ON_DEVICE` fallback when online, `?mockNano=1` `SIMULATED` dev mode, and `AbortController` + cache)
+  - `generateFinalCookingPlan`: `InferenceMode.ONLY_IN_CLOUD` using the original plan, confirmed inventory, and accepted adaptation
+- **Offline & Telemetry:** Service Worker (`public/sw.js`) caches the app shell, MediaPipe WASM, and `.tflite` models; `InferenceMonitor` displays measured inference source, Nano availability, device/cloud counts, latency, cache hits, detection FPS, canvas FPS, and offline readiness.
 
-## Chạy thử camera
+## Local Setup
 
-Cần Node.js **20.9 trở lên** và npm. Dùng Chrome trên máy tính để thử trước.
+Requires **Node.js >= 20.9.0**.
 
 ```sh
 npm install
-npm run dev
-```
-
-Mở [trang camera](http://localhost:3000/scan), bấm **Start camera** và cấp quyền cho trình duyệt. Bấm **Stop camera** để dừng. Camera preview chạy ngay sau khi cài dependencies.
-
-### Thử trên điện thoại qua ngrok
-
-1. Tạo tunnel HTTPS trỏ vào cổng `3000` của máy chạy ứng dụng.
-2. Thêm `flowsense_DEV_TUNNEL_HOST` vào `.env.local`. Giá trị chỉ gồm hostname của tunnel, ví dụ `abc123.ngrok-free.app`.
-3. Khởi động lại `npm run dev`, rồi mở đường dẫn `/scan` trên URL HTTPS của tunnel và cấp quyền camera.
-
-### Chuẩn bị cho bước nhận diện
-
-```sh
 npm run setup:vision
 ```
 
-Lệnh này tải model EfficientDet-Lite0 và chép WASM từ phiên bản MediaPipe đã cài vào `public/mediapipe/`. Cần kết nối mạng khi tải model lần đầu. Ở các milestone Gemini, dùng [`.env.example`](.env.example) làm mẫu cho cấu hình Firebase trong `.env.local`.
+Copy `.env.example` to `.env.local` and configure your Firebase project keys (`NEXT_PUBLIC_FIREBASE_API_KEY`, `AUTH_DOMAIN`, `PROJECT_ID`, `APP_ID`, `RECAPTCHA_V3_SITE_KEY`, `CLOUD_MODEL`, and optional `NEXT_PUBLIC_FIREBASE_APPCHECK_DEBUG_TOKEN` for local development).
 
-## Tiến độ triển khai
+```sh
+npm run dev
+```
 
-| Milestone | Phạm vi | Trạng thái |
-| --- | --- | --- |
-| **M1** | Camera, nhận diện và AR HUD | Camera preview đã có. Bước kế tiếp là **M1.1**, chuẩn bị model và WASM rồi xác nhận Chrome tải được assets. Sau đó đến detector, tracker và canvas HUD. |
-| **M2** | Thu thập nguyên liệu, xác nhận số lượng và lưu qua lần tải lại | Chưa bắt đầu |
-| **M3** | Gemini Nano và kiểm chứng gợi ý thực đơn khi offline | Chưa bắt đầu |
-| **M4** | Gemini Cloud cho bước Plan và Cook | Chưa bắt đầu |
-| **M5** | Hoàn thiện giao diện, số liệu đo thực tế và demo online/offline | Chưa bắt đầu |
+Open `http://localhost:3000` in **Desktop Chrome** (the primary Hybrid AI demonstration platform).
 
-## Phát triển
+### Phone Camera Preview via HTTPS Tunnel (ngrok)
 
-Nền tảng hiện tại là Next.js App Router, TypeScript và Tailwind CSS. Các milestone tiếp theo dùng MediaPipe Tasks Vision cho nhận diện, IndexedDB để lưu dữ liệu trên thiết bị và Firebase AI Logic cho Gemini.
+1. Point an HTTPS tunnel to port `3000`.
+2. Set `NUTRISIGHT_DEV_TUNNEL_HOST=<your-tunnel-hostname>` in `.env.local`.
+3. Restart `npm run dev` and open `/scan` over HTTPS.
+
+## Verification
 
 ```sh
 npm run typecheck
@@ -58,6 +61,6 @@ npm run lint
 npm run build
 ```
 
-- [Đặc tả sản phẩm và tiêu chí nghiệm thu](docs/master-specification.md)
-- [Checklist triển khai theo milestone](docs/task/README.md)
-- [Cấu trúc mã nguồn](docs/source-structure.md)
+- [Master specification](docs/master-specification.md)
+- [Milestone checklists](docs/task/README.md)
+- [Source structure](docs/source-structure.md)

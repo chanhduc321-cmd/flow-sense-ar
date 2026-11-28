@@ -1,0 +1,200 @@
+"use client"
+
+import { useEffect, useState, useSyncExternalStore } from "react"
+import { Activity, ChevronDown, ChevronUp, Cpu, Cloud, HardDrive, Wifi, WifiOff } from "lucide-react"
+import { checkNanoAvailability, type NanoAvailability } from "@/lib/firebase"
+import { loadTelemetry } from "@/lib/storage/indexed-db"
+import type { TelemetryStats } from "@/lib/types/meal-workflow"
+
+export const TELEMETRY_EVENT = "flowsense:telemetry"
+export const FPS_EVENT = "flowsense:fps"
+
+type FpsSnapshot = {
+  detectFps: number | null
+  canvasFps: number | null
+}
+
+function subscribeOnline(callback: () => void) {
+  window.addEventListener("online", callback)
+  window.addEventListener("offline", callback)
+  return () => {
+    window.removeEventListener("online", callback)
+    window.removeEventListener("offline", callback)
+  }
+}
+
+function getOnlineSnapshot() {
+  return typeof navigator !== "undefined" ? navigator.onLine : true
+}
+
+const EMPTY_STATS: TelemetryStats = {
+  onDeviceCount: 0,
+  cloudCount: 0,
+  cacheHits: 0,
+  lastInferenceSource: null,
+  lastLatencyMs: null,
+}
+
+export function InferenceMonitor() {
+  const [expanded, setExpanded] = useState(false)
+  const [stats, setStats] = useState<TelemetryStats>(EMPTY_STATS)
+  const [nanoAvailability, setNanoAvailability] = useState<NanoAvailability>("unsupported")
+  const [fps, setFps] = useState<FpsSnapshot>({ detectFps: null, canvasFps: null })
+  const [offlineReady, setOfflineReady] = useState(false)
+  const isOnline = useSyncExternalStore(subscribeOnline, getOnlineSnapshot, () => true)
+
+  useEffect(() => {
+    let active = true
+
+    async function checkOfflineCache() {
+      if (!("serviceWorker" in navigator)) return
+      try {
+        await navigator.serviceWorker.register("/sw.js")
+        if ("caches" in window) {
+          const hasModel = await caches.match("/mediapipe/efficientdet_lite0.tflite")
+          const hasWasm = await caches.match("/mediapipe/wasm/vision_wasm_internal.wasm")
+          if (active) setOfflineReady(Boolean(hasModel && hasWasm))
+        }
+      } catch {
+        // Ignore service worker registration errors in unsupported contexts.
+      }
+    }
+
+    void checkOfflineCache()
+    void loadTelemetry()
+      .then((saved) => {
+        if (active && saved) setStats(saved)
+      })
+      .catch(() => {})
+    void checkNanoAvailability()
+      .then((status) => {
+        if (active) setNanoAvailability(status)
+      })
+      .catch(() => {})
+
+    const onTelemetry = (event: Event) => {
+      const detail = (event as CustomEvent<TelemetryStats>).detail
+      if (detail) setStats(detail)
+    }
+
+    const onFps = (event: Event) => {
+      const detail = (event as CustomEvent<FpsSnapshot>).detail
+      if (detail) setFps(detail)
+    }
+
+    window.addEventListener(TELEMETRY_EVENT, onTelemetry)
+    window.addEventListener(FPS_EVENT, onFps)
+
+    return () => {
+      active = false
+      window.removeEventListener(TELEMETRY_EVENT, onTelemetry)
+      window.removeEventListener(FPS_EVENT, onFps)
+    }
+  }, [])
+
+  const sourceLabel =
+    stats.lastInferenceSource === "on_device"
+      ? "On-device (Nano)"
+      : stats.lastInferenceSource === "in_cloud"
+        ? "Cloud (Gemini)"
+        : "None yet"
+
+  return (
+    <aside
+      aria-label="Hybrid AI Inference Monitor"
+      className="fixed right-4 bottom-4 z-40 w-[calc(100vw-2rem)] max-w-sm rounded-xl border border-white/15 bg-[#0f1511]/95 shadow-2xl backdrop-blur"
+    >
+      <button
+        type="button"
+        onClick={() => setExpanded((prev) => !prev)}
+        aria-expanded={expanded}
+        className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs text-zinc-200 hover:bg-white/5"
+      >
+        <div className="flex items-center gap-2">
+          <Activity className="h-3.5 w-3.5 text-emerald-300" aria-hidden="true" />
+          <span className="font-semibold">Inference Monitor</span>
+          <span
+            className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+              isOnline ? "bg-emerald-400/15 text-emerald-300" : "bg-amber-400/20 text-amber-200"
+            }`}
+          >
+            {isOnline ? <Wifi className="h-2.5 w-2.5" /> : <WifiOff className="h-2.5 w-2.5" />}
+            {isOnline ? "Online" : "Offline"}
+          </span>
+          {offlineReady && (
+            <span className="inline-flex items-center gap-1 rounded bg-sky-400/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
+              <HardDrive className="h-2.5 w-2.5" />
+              Cached
+            </span>
+          )}
+        </div>
+        {expanded ? (
+          <ChevronDown className="h-4 w-4 text-zinc-400" aria-hidden="true" />
+        ) : (
+          <ChevronUp className="h-4 w-4 text-zinc-400" aria-hidden="true" />
+        )}
+      </button>
+
+      {expanded && (
+        <div className="border-t border-white/10 px-3.5 py-3 text-xs">
+          <dl className="grid grid-cols-2 gap-x-3 gap-y-2">
+            <div>
+              <dt className="text-[11px] text-zinc-400">Inference source</dt>
+              <dd className="mt-0.5 flex items-center gap-1 font-medium text-zinc-100">
+                {stats.lastInferenceSource === "on_device" && (
+                  <Cpu className="h-3 w-3 text-emerald-300" aria-hidden="true" />
+                )}
+                {stats.lastInferenceSource === "in_cloud" && (
+                  <Cloud className="h-3 w-3 text-sky-300" aria-hidden="true" />
+                )}
+                {sourceLabel}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-[11px] text-zinc-400">Nano availability</dt>
+              <dd className="mt-0.5 font-medium text-zinc-100">{nanoAvailability}</dd>
+            </div>
+            <div>
+              <dt className="text-[11px] text-zinc-400">On-device calls</dt>
+              <dd className="mt-0.5 font-medium text-emerald-300">{stats.onDeviceCount}</dd>
+            </div>
+            <div>
+              <dt className="text-[11px] text-zinc-400">Cloud calls</dt>
+              <dd className="mt-0.5 font-medium text-sky-300">{stats.cloudCount}</dd>
+            </div>
+            <div>
+              <dt className="text-[11px] text-zinc-400">Last latency</dt>
+              <dd className="mt-0.5 font-medium text-zinc-100">
+                {stats.lastLatencyMs !== null ? `${stats.lastLatencyMs} ms` : "—"}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-[11px] text-zinc-400">Cache hits</dt>
+              <dd className="mt-0.5 font-medium text-zinc-100">{stats.cacheHits}</dd>
+            </div>
+            <div>
+              <dt className="text-[11px] text-zinc-400">Detection FPS</dt>
+              <dd className="mt-0.5 font-medium text-zinc-100">
+                {fps.detectFps !== null ? `${fps.detectFps} fps` : "—"}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-[11px] text-zinc-400">Canvas FPS</dt>
+              <dd className="mt-0.5 font-medium text-zinc-100">
+                {fps.canvasFps !== null ? `${fps.canvasFps} fps` : "—"}
+              </dd>
+            </div>
+            <div className="col-span-2">
+              <dt className="text-[11px] text-zinc-400">Offline readiness</dt>
+              <dd className="mt-0.5 font-medium text-zinc-100">
+                {offlineReady
+                  ? "Ready — app shell, WASM & vision models cached"
+                  : "Caching local assets in background…"}
+              </dd>
+            </div>
+          </dl>
+        </div>
+      )}
+    </aside>
+  )
+}

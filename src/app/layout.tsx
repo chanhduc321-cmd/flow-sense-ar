@@ -1,6 +1,7 @@
 import type { Metadata } from "next"
 import Link from "next/link"
 import type { ReactNode } from "react"
+import { InferenceMonitor } from "@/components/InferenceMonitor"
 import "./globals.css"
 
 export const metadata: Metadata = {
@@ -24,7 +25,8 @@ export default function RootLayout({ children }: Readonly<{ children: ReactNode 
             </nav>
           </div>
         </header>
-        <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8">{children}</main>
+        <main className="mx-auto max-w-6xl px-4 py-6 pb-24 sm:px-6 sm:py-8">{children}</main>
+        <InferenceMonitor />
       </body>
     </html>
   )

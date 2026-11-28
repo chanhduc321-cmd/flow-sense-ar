@@ -1,8 +1,8 @@
 "use client"
 
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import Link from "next/link"
-import { ArrowRight, Check } from "lucide-react"
+import { ArrowRight, Check, Wifi, WifiOff } from "lucide-react"
 import { InventoryTray } from "@/components/InventoryTray"
 import {
   collectVisionIngredient,
@@ -71,6 +71,19 @@ function describeCameraError(error: unknown) {
   return "The camera could not start. Check your camera and try again."
 }
 
+function subscribeOnline(callback: () => void) {
+  window.addEventListener("online", callback)
+  window.addEventListener("offline", callback)
+  return () => {
+    window.removeEventListener("online", callback)
+    window.removeEventListener("offline", callback)
+  }
+}
+
+function getOnlineSnapshot() {
+  return typeof navigator !== "undefined" ? navigator.onLine : true
+}
+
 export function ArHudScanner() {
   const containerRef = useRef<HTMLDivElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
@@ -103,6 +116,7 @@ export function ArHudScanner() {
   const [focusDetections, setFocusDetections] = useState<FoodDetection[]>([])
   const [error, setError] = useState("")
   const [modelError, setModelError] = useState("")
+  const isOnline = useSyncExternalStore(subscribeOnline, getOnlineSnapshot, () => true)
 
   useEffect(() => {
     mountedRef.current = true
@@ -194,6 +208,9 @@ export function ArHudScanner() {
     let rafId = 0
     let lastDetectAt = 0
     let isDetecting = false
+    let fpsWindowStart = performance.now()
+    let detectFrameCount = 0
+    let canvasFrameCount = 0
     const tracker = trackerRef.current
     const overlay = overlayRef.current
 
@@ -219,6 +236,7 @@ export function ArHudScanner() {
           .then((detections) => {
             if (!active) return
             const finishedAt = performance.now()
+            detectFrameCount += 1
             setDetectMs(Math.round(finishedAt - detectStart))
             const nextTracks = tracker.update(detections, finishedAt)
             tracksRef.current = nextTracks
@@ -261,6 +279,7 @@ export function ArHudScanner() {
       const canvas = canvasRef.current
       const ctx = canvas?.getContext("2d")
       if (ctx && video && video.videoWidth > 0 && video.videoHeight > 0) {
+        canvasFrameCount += 1
         overlay.render(
           ctx,
           resolveHudTracks(
@@ -280,6 +299,21 @@ export function ArHudScanner() {
         )
       }
 
+      if (now - fpsWindowStart >= 1000) {
+        const elapsedSec = (now - fpsWindowStart) / 1000
+        window.dispatchEvent(
+          new CustomEvent("flowsense:fps", {
+            detail: {
+              detectFps: Math.round((detectFrameCount / elapsedSec) * 10) / 10,
+              canvasFps: Math.round((canvasFrameCount / elapsedSec) * 10) / 10,
+            },
+          }),
+        )
+        fpsWindowStart = now
+        detectFrameCount = 0
+        canvasFrameCount = 0
+      }
+
       rafId = window.requestAnimationFrame(step)
     }
 
@@ -288,6 +322,11 @@ export function ArHudScanner() {
     return () => {
       active = false
       window.cancelAnimationFrame(rafId)
+      window.dispatchEvent(
+        new CustomEvent("flowsense:fps", {
+          detail: { detectFps: null, canvasFps: null },
+        }),
+      )
     }
   }, [status, modelStatus, mirrored])
 
@@ -507,6 +546,20 @@ export function ArHudScanner() {
         >
           Model: {modelVariant === "lite2" ? "Lite2" : "Lite0"}
         </button>
+        <span
+          className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium ${
+            isOnline
+              ? "border-emerald-400/25 bg-emerald-950/30 text-emerald-200"
+              : "border-amber-400/30 bg-amber-950/30 text-amber-200"
+          }`}
+        >
+          {isOnline ? (
+            <Wifi className="h-3.5 w-3.5" aria-hidden="true" />
+          ) : (
+            <WifiOff className="h-3.5 w-3.5" aria-hidden="true" />
+          )}
+          {isOnline ? "Online" : "Offline (local vision active)"}
+        </span>
         <span className="text-sm text-zinc-300" role="status">
           {modelStatus === "loading" && "Loading local vision model…"}
           {modelStatus === "ready" &&

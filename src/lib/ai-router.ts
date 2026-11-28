@@ -256,6 +256,9 @@ async function recordRealTelemetry(
       lastLatencyMs: latencyMs,
     }
     await saveTelemetry(next)
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("flowsense:telemetry", { detail: next }))
+    }
   } catch {
     // Telemetry persistence must never block inference results.
   }
