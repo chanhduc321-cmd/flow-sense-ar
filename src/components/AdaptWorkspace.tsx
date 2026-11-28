@@ -85,6 +85,16 @@ export function AdaptWorkspace() {
     }
   }, [])
 
+  const isActivelyDownloading = isInitializingNano && nanoStatus === "downloading"
+  const displayedNanoLabel =
+    nanoStatus === "available"
+      ? "available"
+      : isActivelyDownloading
+        ? "downloading"
+        : nanoStatus === "downloadable"
+          ? "not downloaded"
+          : "unsupported"
+
   const confirmedInventory = useMemo(() => getConfirmedInventory(inventory), [inventory])
   const pendingCount = inventory.length - confirmedInventory.length
   const missingIngredients = useMemo(
@@ -121,6 +131,14 @@ export function AdaptWorkspace() {
 
   async function handleRequestAdaptation() {
     setError("")
+    if (!mockNano && !allowCloudFallback && nanoStatus !== "available") {
+      setError(
+        nanoStatus === "downloadable" || nanoStatus === "downloading"
+          ? "Gemini Nano is not downloaded on this browser yet. Click 'Prepare Gemini Nano' first, or enable Cloud fallback."
+          : "Gemini Nano is unavailable on this browser/device. Enable Cloud fallback when online, or test UI with ?mockNano=1.",
+      )
+      return
+    }
     if (!mockNano && !isFirebaseConfigured()) {
       setError("Firebase configuration is missing in .env.local.")
       return
@@ -134,6 +152,7 @@ export function AdaptWorkspace() {
     try {
       const result = await adaptMenuLocally(plan, inventory, {
         allowCloudFallback,
+        forceCloud: allowCloudFallback && nanoStatus !== "available",
         mockNano,
         signal: controller.signal,
       })
@@ -176,14 +195,14 @@ export function AdaptWorkspace() {
             </span>
             <span
               className={`rounded-md px-2 py-0.5 text-xs font-semibold uppercase ${
-                nanoStatus === "available"
+                displayedNanoLabel === "available"
                   ? "bg-emerald-400/20 text-emerald-300"
-                  : nanoStatus === "downloadable" || nanoStatus === "downloading"
+                  : displayedNanoLabel === "not downloaded" || displayedNanoLabel === "downloading"
                     ? "bg-amber-400/20 text-amber-300"
                     : "bg-zinc-700/60 text-zinc-300"
               }`}
             >
-              {nanoStatus}
+              {displayedNanoLabel}
             </span>
             {!isOnline && (
               <span className="inline-flex items-center gap-1 rounded-md bg-amber-400/20 px-2 py-0.5 text-xs font-medium text-amber-200">
@@ -200,7 +219,11 @@ export function AdaptWorkspace() {
           <p className="text-xs text-zinc-400">
             {downloadProgress !== null
               ? `Downloading on-device model… ${downloadProgress}%`
-              : "Primary offline adaptation uses ONLY_ON_DEVICE on Desktop Chrome."}
+              : displayedNanoLabel === "not downloaded"
+                ? "Model not downloaded yet — click 'Prepare Gemini Nano' to download, or enable Cloud fallback."
+                : displayedNanoLabel === "unsupported"
+                  ? "On-device Nano is unsupported or unavailable on this browser. Enable Cloud fallback when online."
+                  : "Primary offline adaptation uses ONLY_ON_DEVICE on Desktop Chrome."}
           </p>
         </div>
 
@@ -332,15 +355,25 @@ export function AdaptWorkspace() {
               )}
             </div>
 
-            <button
-              type="button"
-              onClick={() => void handleAcceptAdaptation()}
-              disabled={adaptation.accepted}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-300 px-3.5 py-2 text-xs font-semibold text-emerald-950 hover:bg-emerald-200 disabled:bg-emerald-950/40 disabled:text-emerald-300"
-            >
-              <Check className="h-3.5 w-3.5" aria-hidden="true" />
-              {adaptation.accepted ? "Accepted & Saved" : "Accept Adaptation"}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleAcceptAdaptation()}
+                disabled={adaptation.accepted}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-300 px-3.5 py-2 text-xs font-semibold text-emerald-950 hover:bg-emerald-200 disabled:bg-emerald-950/40 disabled:text-emerald-300"
+              >
+                <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                {adaptation.accepted ? "Accepted & Saved" : "Accept Adaptation"}
+              </button>
+              {adaptation.accepted && (
+                <Link
+                  href="/cook"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300/40 bg-emerald-950/40 px-3.5 py-2 text-xs font-semibold text-emerald-200 hover:bg-emerald-900/50"
+                >
+                  Continue to Cook →
+                </Link>
+              )}
+            </div>
           </div>
 
           <p className="mt-3 text-sm text-zinc-200">{adaptation.explanation}</p>

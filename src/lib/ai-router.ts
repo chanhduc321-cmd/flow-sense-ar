@@ -2,6 +2,8 @@ import {
   getGenerativeModel,
   InferenceMode,
   InferenceSource,
+  ThinkingLevel,
+  type GenerationConfig,
 } from "firebase/ai"
 import { getCloudModelName, getFirebaseAI } from "@/lib/firebase"
 import {
@@ -27,6 +29,7 @@ import type {
 
 export type AdaptMenuOptions = {
   allowCloudFallback?: boolean
+  forceCloud?: boolean
   mockNano?: boolean
   signal?: AbortSignal
 }
@@ -44,6 +47,43 @@ const DEFAULT_TELEMETRY: TelemetryStats = {
   cacheHits: 0,
   lastInferenceSource: null,
   lastLatencyMs: null,
+}
+
+const DEFAULT_CLOUD_TIMEOUT_MS = 90_000
+const DEFAULT_NANO_TIMEOUT_MS = 45_000
+
+function createRequestSignal(
+  externalSignal: AbortSignal | undefined,
+  timeoutMs: number,
+): { signal: AbortSignal; cleanup: () => void; didTimeout: () => boolean } {
+  const controller = new AbortController()
+  let timedOut = false
+
+  const onExternalAbort = () => {
+    controller.abort(externalSignal?.reason)
+  }
+
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort(externalSignal.reason)
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true })
+    }
+  }
+
+  const timer = setTimeout(() => {
+    timedOut = true
+    controller.abort(new DOMException(`Request timed out after ${Math.round(timeoutMs / 1000)}s`, "TimeoutError"))
+  }, timeoutMs)
+
+  return {
+    signal: controller.signal,
+    didTimeout: () => timedOut,
+    cleanup: () => {
+      clearTimeout(timer)
+      externalSignal?.removeEventListener("abort", onExternalAbort)
+    },
+  }
 }
 
 const adaptationCache = new Map<string, Omit<AdaptMenuResult, "fromCache" | "latencyMs">>()
@@ -296,14 +336,23 @@ export async function adaptMenuLocally(
 
   const runPromise = (async (): Promise<AdaptMenuResult> => {
     const started = performance.now()
-    const mode = allowCloudFallback
-      ? InferenceMode.PREFER_ON_DEVICE
-      : InferenceMode.ONLY_ON_DEVICE
+    const useCloudOnly = Boolean(options.forceCloud && allowCloudFallback)
+    const mode = useCloudOnly
+      ? InferenceMode.ONLY_IN_CLOUD
+      : allowCloudFallback
+        ? InferenceMode.PREFER_ON_DEVICE
+        : InferenceMode.ONLY_ON_DEVICE
     const ai = getFirebaseAI({ requireAppCheck: allowCloudFallback })
 
+    const cloudModel = getCloudModelName()
     const model = getGenerativeModel(ai, {
       mode,
-      inCloudParams: { model: getCloudModelName() },
+      inCloudParams: {
+        model: cloudModel,
+        ...(allowCloudFallback
+          ? { generationConfig: buildCloudJsonGenerationConfig(cloudModel) }
+          : {}),
+      },
     })
 
     const prompt = buildCompactAdaptationPrompt(plan, confirmed, missing)
@@ -314,9 +363,25 @@ export async function adaptMenuLocally(
       })
     }
 
-    const result = await model.generateContent(prompt, {
-      signal: options.signal,
-    })
+    const reqSignal = createRequestSignal(
+      options.signal,
+      allowCloudFallback ? DEFAULT_CLOUD_TIMEOUT_MS : DEFAULT_NANO_TIMEOUT_MS,
+    )
+    let result
+    try {
+      result = await model.generateContent(prompt, {
+        signal: reqSignal.signal,
+      })
+    } catch (err) {
+      if (reqSignal.didTimeout()) {
+        throw new Error(
+          "Adaptation timed out after 45s. Check chrome://on-device-internals if Gemini Nano is stuck, or enable Cloud fallback.",
+        )
+      }
+      throw err
+    } finally {
+      reqSignal.cleanup()
+    }
 
     if (options.signal?.aborted) {
       throw new DOMException("Aborted stale adaptation request", "AbortError")
@@ -333,6 +398,7 @@ export async function adaptMenuLocally(
       console.info("[NutriSight AI · adaptMenuLocally] Response received", {
         inferenceSource: actualSource,
         latencyMs,
+        usageMetadata: result.response.usageMetadata,
         rawText,
       })
     }
@@ -477,15 +543,28 @@ function parseInitialPlanJson(rawText: string, input: PlanGenerationInput): Meal
   }
 }
 
+function buildCloudJsonGenerationConfig(modelName: string): GenerationConfig {
+  return {
+    responseMimeType: "application/json",
+    thinkingConfig: modelName.includes("gemini-2.5")
+      ? { thinkingBudget: 0 }
+      : { thinkingLevel: ThinkingLevel.LOW },
+  }
+}
+
 export async function generateInitialPlan(
   input: PlanGenerationInput,
   options: { signal?: AbortSignal } = {},
 ): Promise<GeneratePlanResult> {
   const started = performance.now()
   const ai = getFirebaseAI({ requireAppCheck: true })
+  const cloudModel = getCloudModelName()
   const model = getGenerativeModel(ai, {
     mode: InferenceMode.ONLY_IN_CLOUD,
-    inCloudParams: { model: getCloudModelName() },
+    inCloudParams: {
+      model: cloudModel,
+      generationConfig: buildCloudJsonGenerationConfig(cloudModel),
+    },
   })
 
   const prompt = [
@@ -506,10 +585,24 @@ export async function generateInitialPlan(
   ].join("\n")
 
   if (process.env.NODE_ENV === "development") {
-    console.info("[NutriSight AI · generateInitialPlan] Sending prompt", { prompt })
+    console.info("[NutriSight AI · generateInitialPlan] Sending prompt", {
+      model: cloudModel,
+      prompt,
+    })
   }
 
-  const result = await model.generateContent(prompt, { signal: options.signal })
+  const reqSignal = createRequestSignal(options.signal, DEFAULT_CLOUD_TIMEOUT_MS)
+  let result
+  try {
+    result = await model.generateContent(prompt, { signal: reqSignal.signal })
+  } catch (err) {
+    if (reqSignal.didTimeout()) {
+      throw new Error("Cloud meal plan request timed out after 90s. Please try again.")
+    }
+    throw err
+  } finally {
+    reqSignal.cleanup()
+  }
   if (options.signal?.aborted) {
     throw new DOMException("Aborted meal plan generation", "AbortError")
   }
@@ -520,6 +613,7 @@ export async function generateInitialPlan(
   if (process.env.NODE_ENV === "development") {
     console.info("[NutriSight AI · generateInitialPlan] Response received", {
       latencyMs,
+      usageMetadata: result.response.usageMetadata,
       rawText,
     })
   }
@@ -650,9 +744,13 @@ export async function generateFinalCookingPlan(
   const started = performance.now()
   const confirmed = getConfirmedInventory(inventory)
   const ai = getFirebaseAI({ requireAppCheck: true })
+  const cloudModel = getCloudModelName()
   const model = getGenerativeModel(ai, {
     mode: InferenceMode.ONLY_IN_CLOUD,
-    inCloudParams: { model: getCloudModelName() },
+    inCloudParams: {
+      model: cloudModel,
+      generationConfig: buildCloudJsonGenerationConfig(cloudModel),
+    },
   })
 
   const context = {
@@ -696,10 +794,24 @@ export async function generateFinalCookingPlan(
   ].join("\n")
 
   if (process.env.NODE_ENV === "development") {
-    console.info("[NutriSight AI · generateFinalCookingPlan] Sending prompt", { prompt })
+    console.info("[NutriSight AI · generateFinalCookingPlan] Sending prompt", {
+      model: cloudModel,
+      prompt,
+    })
   }
 
-  const result = await model.generateContent(prompt, { signal: options.signal })
+  const reqSignal = createRequestSignal(options.signal, DEFAULT_CLOUD_TIMEOUT_MS)
+  let result
+  try {
+    result = await model.generateContent(prompt, { signal: reqSignal.signal })
+  } catch (err) {
+    if (reqSignal.didTimeout()) {
+      throw new Error("Cloud meal plan request timed out after 90s. Please try again.")
+    }
+    throw err
+  } finally {
+    reqSignal.cleanup()
+  }
   if (options.signal?.aborted) {
     throw new DOMException("Aborted cooking plan generation", "AbortError")
   }
@@ -710,6 +822,7 @@ export async function generateFinalCookingPlan(
   if (process.env.NODE_ENV === "development") {
     console.info("[NutriSight AI · generateFinalCookingPlan] Response received", {
       latencyMs,
+      usageMetadata: result.response.usageMetadata,
       rawText,
     })
   }

@@ -42,7 +42,7 @@ export function isFirebaseConfigured(): boolean {
 }
 
 export function getCloudModelName(): string {
-  return process.env.NEXT_PUBLIC_FIREBASE_CLOUD_MODEL?.trim() || "gemini-2.5-flash"
+  return process.env.NEXT_PUBLIC_FIREBASE_CLOUD_MODEL?.trim() || "gemini-3.8-flash"
 }
 
 let cachedApp: FirebaseApp | null = null
