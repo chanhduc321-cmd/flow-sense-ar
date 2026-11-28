@@ -17,7 +17,10 @@ export default function RootLayout({ children }: Readonly<{ children: ReactNode 
             <Link href="/" className="font-semibold tracking-tight">FlowSense AR</Link>
             <nav aria-label="Main navigation" className="flex items-center gap-5 text-sm">
               <Link href="/" className="text-zinc-300 hover:text-white">Overview</Link>
+              <Link href="/plan" className="text-zinc-300 hover:text-white">Plan</Link>
               <Link href="/scan" className="text-zinc-300 hover:text-white">Scan</Link>
+              <Link href="/adapt" className="text-zinc-300 hover:text-white">Adapt</Link>
+              <Link href="/cook" className="text-zinc-300 hover:text-white">Cook</Link>
             </nav>
           </div>
         </header>

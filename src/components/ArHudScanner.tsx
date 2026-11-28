@@ -1,6 +1,8 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
+import Link from "next/link"
+import { ArrowRight, Check } from "lucide-react"
 import { InventoryTray } from "@/components/InventoryTray"
 import {
   collectVisionIngredient,
@@ -10,7 +12,8 @@ import {
   upsertManualIngredient,
   type IngredientMemory,
 } from "@/lib/inventory/inventory-store"
-import { loadInventory, saveInventory } from "@/lib/storage/indexed-db"
+import { loadInventory, loadMealPlan, saveInventory } from "@/lib/storage/indexed-db"
+import type { MealPlan } from "@/lib/types/meal-workflow"
 import type { FoodDetection, FoodDetector } from "@/lib/vision/food-detector"
 import {
   MediaPipeFoodDetector,
@@ -36,12 +39,21 @@ function summarizeTracks(tracks: readonly TrackedFoodObject[]) {
 function resolveHudTracks(
   tracks: readonly TrackedFoodObject[],
   collectedIds: ReadonlySet<string>,
+  planIngredientIds: ReadonlySet<string>,
 ): HudTrackInput[] {
-  return tracks.map((track) => ({
-    track,
-    matchState: track.isLocked ? "extra" : "scanning",
-    collected: collectedIds.has(normalizeCanonicalName(track.label)),
-  }))
+  return tracks.map((track) => {
+    const canonical = normalizeCanonicalName(track.label)
+    const matchState = !track.isLocked
+      ? "scanning"
+      : planIngredientIds.has(canonical)
+        ? "matched"
+        : "extra"
+    return {
+      track,
+      matchState,
+      collected: collectedIds.has(canonical),
+    }
+  })
 }
 
 function describeCameraError(error: unknown) {
@@ -71,6 +83,7 @@ export function ArHudScanner() {
   const tracksRef = useRef<TrackedFoodObject[]>([])
   const inventoryRef = useRef<IngredientMemory[]>([])
   const collectedIdsRef = useRef<Set<string>>(new Set())
+  const planIngredientIdsRef = useRef<Set<string>>(new Set())
   const canvasSizeRef = useRef({ width: 0, height: 0 })
   const lastSummaryRef = useRef("")
   const mountedRef = useRef(true)
@@ -82,6 +95,7 @@ export function ArHudScanner() {
   const [mirrored, setMirrored] = useState(false)
   const [trackedItems, setTrackedItems] = useState<TrackedFoodObject[]>([])
   const [inventory, setInventory] = useState<IngredientMemory[]>([])
+  const [mealPlan, setMealPlan] = useState<MealPlan | null>(null)
   const [undoStack, setUndoStack] = useState<IngredientMemory[][]>([])
   const [isInventoryLoaded, setIsInventoryLoaded] = useState(false)
   const [focusBusy, setFocusBusy] = useState(false)
@@ -93,12 +107,20 @@ export function ArHudScanner() {
   useEffect(() => {
     mountedRef.current = true
 
-    void loadInventory()
-      .then((saved) => {
+    void Promise.all([loadInventory(), loadMealPlan()])
+      .then(([savedInventory, savedPlan]) => {
         if (!mountedRef.current) return
-        inventoryRef.current = saved
-        collectedIdsRef.current = new Set(saved.map((item) => item.id))
-        setInventory(saved)
+        inventoryRef.current = savedInventory
+        collectedIdsRef.current = new Set(savedInventory.map((item) => item.id))
+        setInventory(savedInventory)
+        if (savedPlan) {
+          setMealPlan(savedPlan)
+          planIngredientIdsRef.current = new Set(
+            savedPlan.requiredIngredients.map((item) =>
+              normalizeCanonicalName(item.canonicalName),
+            ),
+          )
+        }
       })
       .catch(() => {
         // Continue with empty in-memory inventory if IndexedDB is blocked.
@@ -241,7 +263,11 @@ export function ArHudScanner() {
       if (ctx && video && video.videoWidth > 0 && video.videoHeight > 0) {
         overlay.render(
           ctx,
-          resolveHudTracks(tracksRef.current, collectedIdsRef.current),
+          resolveHudTracks(
+            tracksRef.current,
+            collectedIdsRef.current,
+            planIngredientIdsRef.current,
+          ),
           {
             videoWidth: video.videoWidth,
             videoHeight: video.videoHeight,
@@ -401,6 +427,27 @@ export function ArHudScanner() {
     })
   }
 
+  const confirmedIds = useMemo(
+    () =>
+      new Set(
+        inventory
+          .filter((item) => item.status === "confirmed")
+          .map((item) => normalizeCanonicalName(item.canonicalName)),
+      ),
+    [inventory],
+  )
+
+  const missingPlanItems = useMemo(() => {
+    if (!mealPlan) return []
+    return mealPlan.requiredIngredients.filter(
+      (req) => !confirmedIds.has(normalizeCanonicalName(req.canonicalName)),
+    )
+  }, [mealPlan, confirmedIds])
+
+  const matchedPlanCount = mealPlan
+    ? mealPlan.requiredIngredients.length - missingPlanItems.length
+    : 0
+
   return (
     <section aria-label="Camera">
       <div
@@ -545,6 +592,62 @@ export function ArHudScanner() {
         onUndo={handleUndo}
         onReset={() => commitInventory(() => [])}
       />
+
+      <div className="mt-6 rounded-xl border border-white/10 bg-[#171e19] p-4 sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-zinc-100">
+              {mealPlan
+                ? `Shopping Progress (${matchedPlanCount}/${mealPlan.requiredIngredients.length} confirmed)`
+                : "Ready to adapt your menu?"}
+            </h2>
+            <p className="mt-0.5 text-xs text-zinc-400">
+              {mealPlan
+                ? "Green AR boxes match your meal plan. Amber boxes are extra ingredients."
+                : "Create a meal plan in Plan or proceed to Adapt with your confirmed inventory."}
+            </p>
+          </div>
+          <Link
+            href="/adapt"
+            className="inline-flex items-center gap-2 rounded-lg bg-emerald-300 px-4 py-2.5 text-sm font-semibold text-emerald-950 hover:bg-emerald-200"
+          >
+            Finish Shopping
+            <ArrowRight className="h-4 w-4" aria-hidden="true" />
+          </Link>
+        </div>
+
+        {mealPlan && missingPlanItems.length > 0 && (
+          <div className="mt-4">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-amber-300">
+              Missing from plan ({missingPlanItems.length})
+            </h3>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {missingPlanItems.map((item) => (
+                <button
+                  key={item.canonicalName}
+                  type="button"
+                  onClick={() =>
+                    commitInventory((prev) =>
+                      upsertManualIngredient(prev, {
+                        name: item.displayName,
+                        quantity: item.quantity,
+                        unit: item.unit,
+                        timestamp: Date.now(),
+                        source: "manual",
+                      }),
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/30 bg-amber-950/20 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-900/30"
+                >
+                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                  {item.displayName} ({item.quantity} {item.unit})
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
       <div className="mt-6 rounded-xl border border-white/10 bg-[#171e19] p-4">
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-sm font-medium text-zinc-200">

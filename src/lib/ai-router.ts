@@ -1,0 +1,725 @@
+import {
+  getGenerativeModel,
+  InferenceMode,
+  InferenceSource,
+} from "firebase/ai"
+import { getCloudModelName, getFirebaseAI } from "@/lib/firebase"
+import {
+  normalizeCanonicalName,
+  type IngredientMemory,
+} from "@/lib/inventory/inventory-store"
+import { loadTelemetry, saveTelemetry } from "@/lib/storage/indexed-db"
+import type {
+  AdaptationSubstitution,
+  AdditionalIngredient,
+  CookingPlan,
+  CookingPlanDish,
+  CookingTaskDependency,
+  CookingTimelineStep,
+  InferenceSourceLabel,
+  MealPlan,
+  MealPlanDish,
+  MealPlanIngredient,
+  MenuAdaptation,
+  PlanGenerationInput,
+  TelemetryStats,
+} from "@/lib/types/meal-workflow"
+
+export type AdaptMenuOptions = {
+  allowCloudFallback?: boolean
+  mockNano?: boolean
+  signal?: AbortSignal
+}
+
+export type AdaptMenuResult = {
+  adaptation: MenuAdaptation
+  inferenceSource: InferenceSourceLabel
+  latencyMs: number
+  fromCache: boolean
+}
+
+const DEFAULT_TELEMETRY: TelemetryStats = {
+  onDeviceCount: 0,
+  cloudCount: 0,
+  cacheHits: 0,
+  lastInferenceSource: null,
+  lastLatencyMs: null,
+}
+
+const adaptationCache = new Map<string, Omit<AdaptMenuResult, "fromCache" | "latencyMs">>()
+const inFlightAdaptations = new Map<string, Promise<AdaptMenuResult>>()
+
+export function getConfirmedInventory(
+  inventory: readonly IngredientMemory[],
+): IngredientMemory[] {
+  return inventory.filter((item) => item.status === "confirmed")
+}
+
+export function computeMissingIngredients(
+  plan: MealPlan,
+  confirmedInventory: readonly IngredientMemory[],
+): string[] {
+  const available = new Set(
+    confirmedInventory.map((item) => normalizeCanonicalName(item.canonicalName)),
+  )
+  return plan.requiredIngredients
+    .filter((req) => !available.has(normalizeCanonicalName(req.canonicalName)))
+    .map((req) => `${req.displayName} (${req.quantity} ${req.unit})`)
+}
+
+export function computeAdaptationCacheKey(
+  plan: MealPlan,
+  confirmedInventory: readonly IngredientMemory[],
+  allowCloudFallback: boolean,
+): string {
+  const normalizedItems = [...confirmedInventory]
+    .map((item) => ({
+      id: normalizeCanonicalName(item.canonicalName),
+      qty: item.confirmedQuantity ?? item.estimatedCount ?? 1,
+      unit: item.unit ?? "pcs",
+    }))
+    .sort((a, b) => a.id.localeCompare(b.id))
+
+  return JSON.stringify({
+    planId: plan.id,
+    menu: plan.menu.map((dish) => dish.name),
+    items: normalizedItems,
+    allowCloudFallback,
+  })
+}
+
+function buildCompactAdaptationPrompt(
+  plan: MealPlan,
+  confirmedInventory: readonly IngredientMemory[],
+  missingIngredients: readonly string[],
+): string {
+  const context = {
+    originalMenu: plan.menu.map((d) => d.name),
+    requiredIngredients: plan.requiredIngredients.map(
+      (i) => `${i.displayName} (${i.quantity} ${i.unit})`,
+    ),
+    confirmedInventory: confirmedInventory.map(
+      (i) => `${i.displayName} (${i.confirmedQuantity ?? i.estimatedCount ?? 1} ${i.unit ?? "pcs"})`,
+    ),
+    missingIngredients,
+    preferences: plan.preferences ?? "None specified",
+  }
+
+  return [
+    "You are a culinary assistant adapting a meal plan to the ingredients actually found.",
+    "Return ONLY valid JSON matching this exact schema without markdown fences:",
+    "{",
+    '  "suggestedDishes": ["string"],',
+    '  "alternativeMenus": ["string"],',
+    '  "substitutions": [{ "missingIngredient": "string", "replacement": "string", "reason": "string" }],',
+    '  "missingIngredients": ["string"],',
+    '  "explanation": "short 1-2 sentence explanation"',
+    "}",
+    "Context:",
+    JSON.stringify(context),
+  ].join("\n")
+}
+
+function extractJsonObject(rawText: string): string {
+  const trimmed = rawText.trim()
+  const fencedMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i)
+  if (fencedMatch?.[1]) return fencedMatch[1].trim()
+
+  const firstBrace = trimmed.indexOf("{")
+  const lastBrace = trimmed.lastIndexOf("}")
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    return trimmed.slice(firstBrace, lastBrace + 1)
+  }
+  return trimmed
+}
+
+function toStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value
+    .filter((entry): entry is string => typeof entry === "string")
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+}
+
+function toSubstitutions(value: unknown): AdaptationSubstitution[] {
+  if (!Array.isArray(value)) return []
+  const result: AdaptationSubstitution[] = []
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object") continue
+    const obj = entry as Record<string, unknown>
+    if (
+      typeof obj.missingIngredient === "string" &&
+      typeof obj.replacement === "string"
+    ) {
+      result.push({
+        missingIngredient: obj.missingIngredient.trim(),
+        replacement: obj.replacement.trim(),
+        reason: typeof obj.reason === "string" ? obj.reason.trim() : "",
+      })
+    }
+  }
+  return result
+}
+
+function parseAdaptationJson(
+  rawText: string,
+  fallbackMissing: readonly string[],
+): MenuAdaptation {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(extractJsonObject(rawText))
+  } catch {
+    throw new Error("The on-device model returned malformed JSON. Please try again.")
+  }
+
+  if (!parsed || typeof parsed !== "object") {
+    throw new Error("Unexpected adaptation response format.")
+  }
+
+  const record = parsed as Record<string, unknown>
+  const suggestedDishes = toStringArray(record.suggestedDishes)
+  const alternativeMenus = toStringArray(record.alternativeMenus)
+  const substitutions = toSubstitutions(record.substitutions)
+  const missingIngredients = toStringArray(record.missingIngredients)
+  const explanation =
+    typeof record.explanation === "string" && record.explanation.trim()
+      ? record.explanation.trim()
+      : "Adapted menu based on your confirmed pantry inventory."
+
+  if (suggestedDishes.length === 0 && alternativeMenus.length === 0 && substitutions.length === 0) {
+    throw new Error("The model did not return actionable menu suggestions.")
+  }
+
+  return {
+    createdAt: Date.now(),
+    suggestedDishes,
+    alternativeMenus,
+    substitutions,
+    missingIngredients: missingIngredients.length > 0 ? missingIngredients : [...fallbackMissing],
+    explanation,
+    accepted: false,
+  }
+}
+
+async function recordRealTelemetry(
+  source: Exclude<InferenceSourceLabel, "simulated">,
+  latencyMs: number,
+  cacheHit: boolean,
+): Promise<void> {
+  try {
+    const current = (await loadTelemetry()) ?? DEFAULT_TELEMETRY
+    const next: TelemetryStats = {
+      onDeviceCount: current.onDeviceCount + (!cacheHit && source === "on_device" ? 1 : 0),
+      cloudCount: current.cloudCount + (!cacheHit && source === "in_cloud" ? 1 : 0),
+      cacheHits: current.cacheHits + (cacheHit ? 1 : 0),
+      lastInferenceSource: source,
+      lastLatencyMs: latencyMs,
+    }
+    await saveTelemetry(next)
+  } catch {
+    // Telemetry persistence must never block inference results.
+  }
+}
+
+function buildSimulatedAdaptation(
+  plan: MealPlan,
+  confirmedInventory: readonly IngredientMemory[],
+  missingIngredients: readonly string[],
+): MenuAdaptation {
+  const haveNames = confirmedInventory.map((item) => item.displayName)
+  return {
+    createdAt: Date.now(),
+    suggestedDishes: [
+      haveNames.length > 0
+        ? `Quick ${haveNames.slice(0, 2).join(" & ")} Bowl`
+        : plan.menu[0]?.name ?? "Simple Pantry Bowl",
+    ],
+    alternativeMenus: [
+      `Adapted ${plan.servings}-serving menu using ${haveNames.join(", ") || "available items"}`,
+    ],
+    substitutions: missingIngredients.slice(0, 2).map((missing) => ({
+      missingIngredient: missing,
+      replacement: haveNames[0] ?? "Available seasonal produce",
+      reason: "Simulated local suggestion for UI testing (?mockNano=1).",
+    })),
+    missingIngredients: [...missingIngredients],
+    explanation:
+      "Simulated adaptation generated for UI development (?mockNano=1). Not counted in real telemetry.",
+    accepted: false,
+  }
+}
+
+export async function adaptMenuLocally(
+  plan: MealPlan,
+  inventory: readonly IngredientMemory[],
+  options: AdaptMenuOptions = {},
+): Promise<AdaptMenuResult> {
+  const confirmed = getConfirmedInventory(inventory)
+  const missing = computeMissingIngredients(plan, confirmed)
+
+  if (options.mockNano) {
+    const started = performance.now()
+    const adaptation = buildSimulatedAdaptation(plan, confirmed, missing)
+    return {
+      adaptation,
+      inferenceSource: "simulated",
+      latencyMs: Math.round(performance.now() - started),
+      fromCache: false,
+    }
+  }
+
+  const allowCloudFallback = Boolean(options.allowCloudFallback)
+  const cacheKey = computeAdaptationCacheKey(plan, confirmed, allowCloudFallback)
+
+  const cached = adaptationCache.get(cacheKey)
+  if (cached) {
+    if (process.env.NODE_ENV === "development") {
+      console.info("[NutriSight AI · adaptMenuLocally] Cache hit", {
+        inferenceSource: cached.inferenceSource,
+        adaptation: cached.adaptation,
+      })
+    }
+    if (cached.inferenceSource !== "simulated") {
+      await recordRealTelemetry(cached.inferenceSource, 0, true)
+    }
+    return {
+      ...cached,
+      latencyMs: 0,
+      fromCache: true,
+    }
+  }
+
+  const existingInFlight = inFlightAdaptations.get(cacheKey)
+  if (existingInFlight) {
+    return existingInFlight
+  }
+
+  const runPromise = (async (): Promise<AdaptMenuResult> => {
+    const started = performance.now()
+    const mode = allowCloudFallback
+      ? InferenceMode.PREFER_ON_DEVICE
+      : InferenceMode.ONLY_ON_DEVICE
+    const ai = getFirebaseAI({ requireAppCheck: allowCloudFallback })
+
+    const model = getGenerativeModel(ai, {
+      mode,
+      inCloudParams: { model: getCloudModelName() },
+    })
+
+    const prompt = buildCompactAdaptationPrompt(plan, confirmed, missing)
+    if (process.env.NODE_ENV === "development") {
+      console.info("[NutriSight AI · adaptMenuLocally] Sending prompt", {
+        mode,
+        prompt,
+      })
+    }
+
+    const result = await model.generateContent(prompt, {
+      signal: options.signal,
+    })
+
+    if (options.signal?.aborted) {
+      throw new DOMException("Aborted stale adaptation request", "AbortError")
+    }
+
+    const rawText = result.response.text()
+    const latencyMs = Math.round(performance.now() - started)
+    const actualSource: InferenceSourceLabel =
+      result.response.inferenceSource === InferenceSource.IN_CLOUD
+        ? "in_cloud"
+        : "on_device"
+
+    if (process.env.NODE_ENV === "development") {
+      console.info("[NutriSight AI · adaptMenuLocally] Response received", {
+        inferenceSource: actualSource,
+        latencyMs,
+        rawText,
+      })
+    }
+
+    const adaptation = parseAdaptationJson(rawText, missing)
+
+    adaptationCache.set(cacheKey, {
+      adaptation,
+      inferenceSource: actualSource,
+    })
+
+    await recordRealTelemetry(actualSource, latencyMs, false)
+
+    return {
+      adaptation,
+      inferenceSource: actualSource,
+      latencyMs,
+      fromCache: false,
+    }
+  })()
+
+  inFlightAdaptations.set(cacheKey, runPromise)
+  try {
+    return await runPromise
+  } finally {
+    inFlightAdaptations.delete(cacheKey)
+  }
+}
+
+export type GeneratePlanResult = {
+  plan: MealPlan
+  inferenceSource: InferenceSourceLabel
+  latencyMs: number
+}
+
+export type GenerateCookingPlanResult = {
+  cookingPlan: CookingPlan
+  inferenceSource: InferenceSourceLabel
+  latencyMs: number
+}
+
+function toPositiveNumber(value: unknown, fallback: number): number {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    return value
+  }
+  if (typeof value === "string") {
+    const parsed = Number.parseFloat(value)
+    if (Number.isFinite(parsed) && parsed > 0) return parsed
+  }
+  return fallback
+}
+
+function toMealPlanDishes(value: unknown): MealPlanDish[] {
+  if (!Array.isArray(value)) return []
+  const dishes: MealPlanDish[] = []
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object") continue
+    const obj = entry as Record<string, unknown>
+    if (typeof obj.name !== "string" || !obj.name.trim()) continue
+    dishes.push({
+      name: obj.name.trim(),
+      description:
+        typeof obj.description === "string" && obj.description.trim()
+          ? obj.description.trim()
+          : "Balanced home-cooked dish.",
+      ingredients: toStringArray(obj.ingredients),
+    })
+  }
+  return dishes
+}
+
+function toMealPlanIngredients(value: unknown): MealPlanIngredient[] {
+  if (!Array.isArray(value)) return []
+  const seen = new Set<string>()
+  const ingredients: MealPlanIngredient[] = []
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object") continue
+    const obj = entry as Record<string, unknown>
+    const rawName =
+      typeof obj.displayName === "string" && obj.displayName.trim()
+        ? obj.displayName.trim()
+        : typeof obj.name === "string" && obj.name.trim()
+          ? obj.name.trim()
+          : ""
+    if (!rawName) continue
+    const canonicalName = normalizeCanonicalName(
+      typeof obj.canonicalName === "string" && obj.canonicalName.trim()
+        ? obj.canonicalName
+        : rawName,
+    )
+    if (!canonicalName || seen.has(canonicalName)) continue
+    seen.add(canonicalName)
+    ingredients.push({
+      canonicalName,
+      displayName: rawName,
+      quantity: toPositiveNumber(obj.quantity, 1),
+      unit:
+        typeof obj.unit === "string" && obj.unit.trim() ? obj.unit.trim() : "pcs",
+    })
+  }
+  return ingredients
+}
+
+function parseInitialPlanJson(rawText: string, input: PlanGenerationInput): MealPlan {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(extractJsonObject(rawText))
+  } catch {
+    throw new Error("Cloud model returned malformed meal plan JSON. Please try again.")
+  }
+
+  if (!parsed || typeof parsed !== "object") {
+    throw new Error("Unexpected meal plan response format.")
+  }
+
+  const record = parsed as Record<string, unknown>
+  const menu = toMealPlanDishes(record.menu)
+  const requiredIngredients = toMealPlanIngredients(record.requiredIngredients)
+
+  if (menu.length === 0 || requiredIngredients.length === 0) {
+    throw new Error("Cloud model did not return a complete menu and ingredient list.")
+  }
+
+  const rawChecklist = toStringArray(record.shoppingChecklist)
+  const shoppingChecklist =
+    rawChecklist.length > 0
+      ? rawChecklist
+      : requiredIngredients.map(
+          (item) => `${item.quantity} ${item.unit} ${item.displayName}`,
+        )
+
+  return {
+    id: `plan-${Date.now()}`,
+    createdAt: Date.now(),
+    servings: input.servings,
+    budget: input.budget?.trim() || undefined,
+    prepTimeMinutes: input.prepTimeMinutes,
+    preferences: input.preferences?.trim() || undefined,
+    menu,
+    requiredIngredients,
+    shoppingChecklist,
+  }
+}
+
+export async function generateInitialPlan(
+  input: PlanGenerationInput,
+  options: { signal?: AbortSignal } = {},
+): Promise<GeneratePlanResult> {
+  const started = performance.now()
+  const ai = getFirebaseAI({ requireAppCheck: true })
+  const model = getGenerativeModel(ai, {
+    mode: InferenceMode.ONLY_IN_CLOUD,
+    inCloudParams: { model: getCloudModelName() },
+  })
+
+  const prompt = [
+    "You are a culinary planner. Create a practical home-cooked meal plan for the user.",
+    "Return ONLY valid JSON matching this exact schema without markdown fences:",
+    "{",
+    '  "menu": [{ "name": "string", "description": "short recipe summary", "ingredients": ["string"] }],',
+    '  "requiredIngredients": [{ "canonicalName": "lowercase singular", "displayName": "string", "quantity": 1, "unit": "pcs|g|kg|cup|bunch|pack" }],',
+    '  "shoppingChecklist": ["string"]',
+    "}",
+    "Requirements:",
+    JSON.stringify({
+      servings: input.servings,
+      budget: input.budget?.trim() || "Flexible",
+      prepTimeMinutes: input.prepTimeMinutes ?? "Flexible",
+      preferences: input.preferences?.trim() || "Balanced everyday meal",
+    }),
+  ].join("\n")
+
+  if (process.env.NODE_ENV === "development") {
+    console.info("[NutriSight AI · generateInitialPlan] Sending prompt", { prompt })
+  }
+
+  const result = await model.generateContent(prompt, { signal: options.signal })
+  if (options.signal?.aborted) {
+    throw new DOMException("Aborted meal plan generation", "AbortError")
+  }
+
+  const rawText = result.response.text()
+  const latencyMs = Math.round(performance.now() - started)
+
+  if (process.env.NODE_ENV === "development") {
+    console.info("[NutriSight AI · generateInitialPlan] Response received", {
+      latencyMs,
+      rawText,
+    })
+  }
+
+  const plan = parseInitialPlanJson(rawText, input)
+  await recordRealTelemetry("in_cloud", latencyMs, false)
+
+  return {
+    plan,
+    inferenceSource: "in_cloud",
+    latencyMs,
+  }
+}
+
+function toCookingDishes(value: unknown, defaultServings: number): CookingPlanDish[] {
+  if (!Array.isArray(value)) return []
+  const dishes: CookingPlanDish[] = []
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object") continue
+    const obj = entry as Record<string, unknown>
+    if (typeof obj.name !== "string" || !obj.name.trim()) continue
+    dishes.push({
+      name: obj.name.trim(),
+      description:
+        typeof obj.description === "string" && obj.description.trim()
+          ? obj.description.trim()
+          : "",
+      servings: Math.round(toPositiveNumber(obj.servings, defaultServings)),
+      instructions: toStringArray(obj.instructions),
+    })
+  }
+  return dishes
+}
+
+function toAdditionalIngredients(value: unknown): AdditionalIngredient[] {
+  if (!Array.isArray(value)) return []
+  const items: AdditionalIngredient[] = []
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object") continue
+    const obj = entry as Record<string, unknown>
+    if (typeof obj.name !== "string" || !obj.name.trim()) continue
+    items.push({
+      name: obj.name.trim(),
+      quantity: toPositiveNumber(obj.quantity, 1),
+      unit: typeof obj.unit === "string" && obj.unit.trim() ? obj.unit.trim() : "pcs",
+      reason: typeof obj.reason === "string" ? obj.reason.trim() : "",
+    })
+  }
+  return items
+}
+
+function toTaskDependencies(value: unknown): CookingTaskDependency[] {
+  if (!Array.isArray(value)) return []
+  const deps: CookingTaskDependency[] = []
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object") continue
+    const obj = entry as Record<string, unknown>
+    if (typeof obj.task !== "string" || !obj.task.trim()) continue
+    deps.push({
+      task: obj.task.trim(),
+      dependsOn: toStringArray(obj.dependsOn),
+      durationMinutes: Math.round(toPositiveNumber(obj.durationMinutes, 5)),
+    })
+  }
+  return deps
+}
+
+function toTimelineSteps(value: unknown): CookingTimelineStep[] {
+  if (!Array.isArray(value)) return []
+  const steps: CookingTimelineStep[] = []
+  for (let i = 0; i < value.length; i += 1) {
+    const entry = value[i]
+    if (!entry || typeof entry !== "object") continue
+    const obj = entry as Record<string, unknown>
+    if (typeof obj.action !== "string" || !obj.action.trim()) continue
+    steps.push({
+      step: Math.round(toPositiveNumber(obj.step, i + 1)),
+      timeRange:
+        typeof obj.timeRange === "string" && obj.timeRange.trim()
+          ? obj.timeRange.trim()
+          : `Step ${i + 1}`,
+      action: obj.action.trim(),
+      dish: typeof obj.dish === "string" && obj.dish.trim() ? obj.dish.trim() : undefined,
+    })
+  }
+  return steps
+}
+
+function parseCookingPlanJson(rawText: string, defaultServings: number): CookingPlan {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(extractJsonObject(rawText))
+  } catch {
+    throw new Error("Cloud model returned malformed cooking plan JSON. Please try again.")
+  }
+
+  if (!parsed || typeof parsed !== "object") {
+    throw new Error("Unexpected cooking plan response format.")
+  }
+
+  const record = parsed as Record<string, unknown>
+  const finalMenu = toCookingDishes(record.finalMenu, defaultServings)
+  const timeline = toTimelineSteps(record.timeline)
+
+  if (finalMenu.length === 0 || timeline.length === 0) {
+    throw new Error("Cloud model did not return a complete cooking menu and timeline.")
+  }
+
+  return {
+    id: `cook-${Date.now()}`,
+    createdAt: Date.now(),
+    servings: Math.round(toPositiveNumber(record.servings, defaultServings)),
+    finalMenu,
+    additionalIngredients: toAdditionalIngredients(record.additionalIngredients),
+    taskDependencies: toTaskDependencies(record.taskDependencies),
+    timeline,
+    totalEstimatedMinutes: Math.round(toPositiveNumber(record.totalEstimatedMinutes, 30)),
+    notes: typeof record.notes === "string" && record.notes.trim() ? record.notes.trim() : undefined,
+  }
+}
+
+export async function generateFinalCookingPlan(
+  plan: MealPlan,
+  inventory: readonly IngredientMemory[],
+  adaptation: MenuAdaptation | null,
+  options: { signal?: AbortSignal } = {},
+): Promise<GenerateCookingPlanResult> {
+  const started = performance.now()
+  const confirmed = getConfirmedInventory(inventory)
+  const ai = getFirebaseAI({ requireAppCheck: true })
+  const model = getGenerativeModel(ai, {
+    mode: InferenceMode.ONLY_IN_CLOUD,
+    inCloudParams: { model: getCloudModelName() },
+  })
+
+  const context = {
+    originalPlan: {
+      servings: plan.servings,
+      prepTimeMinutes: plan.prepTimeMinutes ?? null,
+      preferences: plan.preferences ?? null,
+      menu: plan.menu.map((d) => d.name),
+      requiredIngredients: plan.requiredIngredients.map(
+        (i) => `${i.displayName} (${i.quantity} ${i.unit})`,
+      ),
+    },
+    confirmedInventory: confirmed.map(
+      (i) => `${i.displayName} (${i.confirmedQuantity ?? i.estimatedCount ?? 1} ${i.unit ?? "pcs"})`,
+    ),
+    acceptedAdaptation: adaptation?.accepted
+      ? {
+          suggestedDishes: adaptation.suggestedDishes,
+          alternativeMenus: adaptation.alternativeMenus,
+          substitutions: adaptation.substitutions,
+          missingIngredients: adaptation.missingIngredients,
+          explanation: adaptation.explanation,
+        }
+      : null,
+  }
+
+  const prompt = [
+    "You are a culinary coordinator creating a final cooking execution plan using the user's confirmed ingredients and accepted menu adaptation.",
+    "Return ONLY valid JSON matching this exact schema without markdown fences:",
+    "{",
+    '  "servings": 2,',
+    '  "finalMenu": [{ "name": "string", "description": "string", "servings": 2, "instructions": ["step 1", "step 2"] }],',
+    '  "additionalIngredients": [{ "name": "string", "quantity": 1, "unit": "pcs", "reason": "string" }],',
+    '  "taskDependencies": [{ "task": "string", "dependsOn": ["prior task"], "durationMinutes": 5 }],',
+    '  "timeline": [{ "step": 1, "timeRange": "00:00 - 05:00", "action": "string", "dish": "string" }],',
+    '  "totalEstimatedMinutes": 30,',
+    '  "notes": "short practical tip"',
+    "}",
+    "Context:",
+    JSON.stringify(context),
+  ].join("\n")
+
+  if (process.env.NODE_ENV === "development") {
+    console.info("[NutriSight AI · generateFinalCookingPlan] Sending prompt", { prompt })
+  }
+
+  const result = await model.generateContent(prompt, { signal: options.signal })
+  if (options.signal?.aborted) {
+    throw new DOMException("Aborted cooking plan generation", "AbortError")
+  }
+
+  const rawText = result.response.text()
+  const latencyMs = Math.round(performance.now() - started)
+
+  if (process.env.NODE_ENV === "development") {
+    console.info("[NutriSight AI · generateFinalCookingPlan] Response received", {
+      latencyMs,
+      rawText,
+    })
+  }
+
+  const cookingPlan = parseCookingPlanJson(rawText, plan.servings)
+  await recordRealTelemetry("in_cloud", latencyMs, false)
+
+  return {
+    cookingPlan,
+    inferenceSource: "in_cloud",
+    latencyMs,
+  }
+}

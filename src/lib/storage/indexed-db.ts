@@ -1,4 +1,10 @@
 import type { IngredientMemory } from "@/lib/inventory/inventory-store"
+import type {
+  CookingPlan,
+  MealPlan,
+  MenuAdaptation,
+  TelemetryStats,
+} from "@/lib/types/meal-workflow"
 
 const DB_NAME = "nutrisight-ar"
 const DB_VERSION = 1
@@ -87,4 +93,62 @@ export async function clearInventory(): Promise<void> {
     tx.oncomplete = () => resolve()
     tx.onerror = () => reject(tx.error ?? new Error("Failed to clear inventory."))
   })
+}
+
+async function getAppState<T>(key: string): Promise<T | null> {
+  if (!isIndexedDbSupported()) return null
+  const db = await openDatabase()
+
+  return new Promise<T | null>((resolve, reject) => {
+    const tx = db.transaction(STORE_APP_STATE, "readonly")
+    const request = tx.objectStore(STORE_APP_STATE).get(key)
+
+    request.onsuccess = () => resolve((request.result as T | undefined) ?? null)
+    request.onerror = () => reject(request.error ?? new Error(`Failed to load ${key}.`))
+  })
+}
+
+async function setAppState<T>(key: string, value: T): Promise<void> {
+  if (!isIndexedDbSupported()) return
+  const db = await openDatabase()
+
+  return new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE_APP_STATE, "readwrite")
+    tx.objectStore(STORE_APP_STATE).put(value, key)
+
+    tx.oncomplete = () => resolve()
+    tx.onerror = () => reject(tx.error ?? new Error(`Failed to save ${key}.`))
+  })
+}
+
+export function loadMealPlan(): Promise<MealPlan | null> {
+  return getAppState<MealPlan>("meal_plan")
+}
+
+export function saveMealPlan(plan: MealPlan): Promise<void> {
+  return setAppState("meal_plan", plan)
+}
+
+export function loadAdaptation(): Promise<MenuAdaptation | null> {
+  return getAppState<MenuAdaptation>("menu_adaptation")
+}
+
+export function saveAdaptation(adaptation: MenuAdaptation): Promise<void> {
+  return setAppState("menu_adaptation", adaptation)
+}
+
+export function loadCookingPlan(): Promise<CookingPlan | null> {
+  return getAppState<CookingPlan>("cooking_plan")
+}
+
+export function saveCookingPlan(plan: CookingPlan): Promise<void> {
+  return setAppState("cooking_plan", plan)
+}
+
+export function loadTelemetry(): Promise<TelemetryStats | null> {
+  return getAppState<TelemetryStats>("telemetry_stats")
+}
+
+export function saveTelemetry(stats: TelemetryStats): Promise<void> {
+  return setAppState("telemetry_stats", stats)
 }
