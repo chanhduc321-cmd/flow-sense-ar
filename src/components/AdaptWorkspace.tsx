@@ -3,7 +3,20 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import Link from "next/link"
 import { useSearchParams } from "next/navigation"
-import { Check, Cpu, Cloud, RefreshCw, Sparkles, WifiOff } from "lucide-react"
+import {
+  AlertCircle,
+  ArrowRight,
+  Check,
+  CheckCircle2,
+  ChefHat,
+  Cloud,
+  Cpu,
+  Loader2,
+  RefreshCw,
+  ShoppingBag,
+  Sparkles,
+  WifiOff,
+} from "lucide-react"
 import {
   adaptMenuLocally,
   computeAdaptationCacheKey,
@@ -207,68 +220,215 @@ export function AdaptWorkspace() {
     await saveAdaptation(accepted)
   }
 
+  const totalRequired = plan.requiredIngredients.length
+  const matchedCount = Math.max(0, totalRequired - missingIngredients.length)
+  const coveragePct =
+    totalRequired > 0 ? Math.min(100, Math.round((matchedCount / totalRequired) * 100)) : 0
+  const isEmptyPantry = confirmedInventory.length === 0
+  const isAllReady = totalRequired > 0 && missingIngredients.length === 0
+  const isLocalRoute =
+    routingDecision.mode === "only_on_device" || routingDecision.mode === "prefer_on_device"
+
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#254036] bg-[#101d17] p-4">
-        <div className="space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-sm font-medium text-zinc-100">
-              On-device Model (Gemini Nano):
-            </span>
-            <span
-              className={`rounded-md px-2 py-0.5 text-xs font-semibold uppercase ${
-                displayedNanoLabel === "available"
-                  ? "bg-emerald-400/20 text-emerald-300"
-                  : displayedNanoLabel === "not downloaded" || displayedNanoLabel === "downloading"
-                    ? "bg-amber-400/20 text-amber-300"
-                    : "bg-zinc-700/60 text-zinc-300"
-              }`}
-            >
-              {displayedNanoLabel}
-            </span>
-            {!isOnline && (
-              <span className="inline-flex items-center gap-1 rounded-md bg-amber-400/20 px-2 py-0.5 text-xs font-medium text-amber-200">
-                <WifiOff className="h-3 w-3" aria-hidden="true" />
-                Offline
+    <div className="space-y-5">
+      {/* Top Action + Visual Coverage Bar */}
+      <div className="rounded-2xl border border-[#254036] bg-[#101d17] p-5">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 text-sm font-bold text-[#effaf5]">
+                <Cpu className="h-4 w-4 text-[#78f5b8]" aria-hidden="true" />
+                Gemini Nano
               </span>
-            )}
-            {mockNano && (
-              <span className="rounded-md bg-purple-400/20 px-2 py-0.5 text-xs font-semibold text-purple-200">
-                SIMULATED (?mockNano=1)
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold uppercase ${
+                  displayedNanoLabel === "available"
+                    ? "bg-[#78f5b8]/15 text-[#78f5b8]"
+                    : displayedNanoLabel === "not downloaded" || displayedNanoLabel === "downloading"
+                      ? "bg-amber-400/20 text-amber-300"
+                      : "bg-white/10 text-[#a1b6ab]"
+                }`}
+              >
+                {displayedNanoLabel}
               </span>
+              {!isOnline && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-amber-400/20 px-2.5 py-0.5 text-[11px] font-semibold text-amber-200">
+                  <WifiOff className="h-3 w-3" aria-hidden="true" />
+                  Offline
+                </span>
+              )}
+              {mockNano && (
+                <span className="rounded-full bg-purple-400/20 px-2.5 py-0.5 text-[11px] font-semibold text-purple-200">
+                  SIMULATED
+                </span>
+              )}
+            </div>
+            {downloadProgress !== null && (
+              <p className="text-xs text-[#78f5b8]">
+                Downloading on-device model… {downloadProgress}%
+              </p>
             )}
           </div>
-          <p className="text-xs text-zinc-400">
-            {downloadProgress !== null
-              ? `Downloading on-device model… ${downloadProgress}%`
-              : displayedNanoLabel === "not downloaded"
-                ? "Model not downloaded yet — click 'Prepare Gemini Nano' to download, or enable Cloud fallback."
-                : displayedNanoLabel === "unsupported"
-                  ? "On-device Nano is unsupported or unavailable on this browser. Enable Cloud fallback when online."
-                  : "Primary offline adaptation uses ONLY_ON_DEVICE on Desktop Chrome."}
-          </p>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {displayedNanoLabel === "not downloaded" && (
+              <button
+                type="button"
+                onClick={() => void handlePrepareNano()}
+                disabled={isInitializingNano}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#315442] bg-[#0c1712] px-3.5 py-2 text-xs font-semibold text-[#effaf5] hover:bg-[#162920] disabled:opacity-50"
+              >
+                {isInitializingNano && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {isInitializingNano ? "Preparing…" : "Prepare Nano"}
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => void handleRequestAdaptation()}
+              disabled={isRunning || (isEmptyPantry && !mockNano)}
+              title={
+                isEmptyPantry && !mockNano
+                  ? "Confirm at least 1 ingredient in Scan first"
+                  : "Adapt menu around your confirmed inventory"
+              }
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#a8ffcb] bg-[#78f5b8] px-4 py-2.5 text-sm font-extrabold text-[#092818] transition hover:bg-[#a1ffca] disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              {isRunning ? (
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+              ) : (
+                <Sparkles className="h-4 w-4" aria-hidden="true" />
+              )}
+              {isRunning ? "Adapting…" : isAllReady ? "Adapt Anyway" : "Adapt Menu"}
+            </button>
+
+            {!isEmptyPantry && (
+              <Link
+                href="/cook"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#315442] bg-[#142a20] px-4 py-2.5 text-sm font-bold text-[#78f5b8] transition hover:bg-[#1d3a2c]"
+              >
+                <ChefHat className="h-4 w-4" aria-hidden="true" />
+                {isAllReady || adaptation?.accepted ? "Continue to Cook" : "Skip to Cook"}
+                <ArrowRight className="h-4 w-4" aria-hidden="true" />
+              </Link>
+            )}
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void handlePrepareNano()}
-            disabled={isInitializingNano}
-            className="rounded-lg border border-white/15 bg-[#111713] px-3.5 py-2 text-xs font-medium text-zinc-200 hover:bg-white/10 disabled:opacity-50"
-          >
-            {isInitializingNano ? "Preparing Nano…" : "Prepare Gemini Nano"}
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleRequestAdaptation()}
-            disabled={isRunning}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-300 px-4 py-2 text-sm font-semibold text-emerald-950 hover:bg-emerald-200 disabled:opacity-50"
-          >
-            <Sparkles className="h-4 w-4" aria-hidden="true" />
-            {isRunning ? "Adapting…" : "Adapt Menu"}
-          </button>
-        </div>
+        {/* Visual Pantry Coverage Meter */}
+        {totalRequired > 0 && (
+          <div className="mt-4 border-t border-[#254036] pt-3.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold text-[#effaf5]">
+                Pantry coverage vs. Plan{" "}
+                {!isSamplePlan && (
+                  <span className="font-mono text-[#78f5b8]">#{plan.id}</span>
+                )}
+              </span>
+              <span className="tabular-nums font-bold text-[#caddd1]">
+                {matchedCount} / {totalRequired} matched ({coveragePct}%)
+              </span>
+            </div>
+            <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-[#0c1712]">
+              <div
+                className={`h-full rounded-full transition-[width] duration-500 ${
+                  isAllReady ? "bg-[#78f5b8]" : coveragePct >= 50 ? "bg-emerald-400" : "bg-amber-400"
+                }`}
+                style={{ width: `${coveragePct}%` }}
+              />
+            </div>
+          </div>
+        )}
       </div>
+
+      {/* Contextual visual state: Empty pantry OR All ready */}
+      {isEmptyPantry && !isRunning && (
+        <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-amber-400/30 bg-amber-950/20 p-5">
+          <div className="flex items-start gap-3">
+            <span className="inline-grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-amber-400/15 text-amber-300">
+              <ShoppingBag className="h-5 w-5" aria-hidden="true" />
+            </span>
+            <div>
+              <h2 className="text-sm font-bold text-amber-100">
+                No confirmed ingredients yet — time to shop!
+              </h2>
+              <p className="mt-1 text-xs text-amber-200/80">
+                Scan or confirm what you have in Market mode so AI doesn&apos;t guess with an empty basket.
+              </p>
+            </div>
+          </div>
+          <Link
+            href="/scan"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-amber-300 px-4 py-2 text-xs font-extrabold text-amber-950 hover:bg-amber-200"
+          >
+            Back to Scan
+            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+          </Link>
+        </div>
+      )}
+
+      {isAllReady && !adaptation && !isRunning && (
+        <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#315442] bg-[#142a20]/60 p-5">
+          <div className="flex items-start gap-3">
+            <span className="inline-grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#78f5b8]/15 text-[#78f5b8]">
+              <CheckCircle2 className="h-5 w-5" aria-hidden="true" />
+            </span>
+            <div>
+              <h2 className="text-sm font-bold text-[#effaf5]">
+                You have every ingredient on the list!
+              </h2>
+              <p className="mt-1 text-xs text-[#a1b6ab]">
+                No substitutions needed — jump straight to Cook, or click Adapt Anyway for variations.
+              </p>
+            </div>
+          </div>
+          <Link
+            href="/cook"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[#78f5b8] px-4 py-2 text-xs font-extrabold text-[#092818] hover:bg-[#a1ffca]"
+          >
+            Continue to Cook
+            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+          </Link>
+        </div>
+      )}
+
+      {/* Animated Hybrid AI Thinking Card while running */}
+      {isRunning && (
+        <section
+          aria-live="polite"
+          className="rounded-2xl border border-[#315442] bg-[#101d17] p-6"
+        >
+          <div className="flex items-center gap-3.5">
+            <span className="relative inline-grid h-11 w-11 shrink-0 place-items-center rounded-2xl border border-[#78f5b8]/40 bg-[#142a20] text-[#78f5b8]">
+              <span className="absolute inset-0 animate-ping rounded-2xl bg-[#78f5b8]/20" />
+              {isLocalRoute ? (
+                <Cpu className="relative h-5 w-5" aria-hidden="true" />
+              ) : (
+                <Cloud className="relative h-5 w-5 text-sky-300" aria-hidden="true" />
+              )}
+            </span>
+            <div>
+              <p className="text-sm font-bold text-[#effaf5]">
+                {isLocalRoute
+                  ? "Gemini Nano is adapting locally…"
+                  : "Gemini Cloud is analyzing your pantry…"}
+              </p>
+              <p className="mt-0.5 text-xs text-[#a1b6ab]">
+                Checking {confirmedInventory.length} confirmed vs. {missingIngredients.length} missing
+                ingredient(s)
+              </p>
+            </div>
+          </div>
+          <div className="mt-5 space-y-2.5">
+            <div className="h-3 w-3/4 animate-pulse rounded-full bg-[#254036]" />
+            <div className="h-3 w-1/2 animate-pulse rounded-full bg-[#1a3026]" />
+            <div className="mt-4 grid gap-3 sm:grid-cols-2">
+              <div className="h-20 animate-pulse rounded-xl bg-[#0c1712]" />
+              <div className="h-20 animate-pulse rounded-xl bg-[#0c1712]" />
+            </div>
+          </div>
+        </section>
+      )}
 
       <RoutingStatusBar
         decision={routingDecision}
@@ -308,10 +468,26 @@ export function AdaptWorkspace() {
               </li>
             ))}
           </ul>
-          <p className="mt-3 text-xs font-medium text-amber-300">
-            Missing ({missingIngredients.length}):{" "}
-            {missingIngredients.length > 0 ? missingIngredients.join(", ") : "None"}
-          </p>
+          <div className="mt-3">
+            <p className="inline-flex items-center gap-1 text-xs font-semibold text-amber-300">
+              <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
+              Missing ({missingIngredients.length})
+            </p>
+            {missingIngredients.length === 0 ? (
+              <p className="mt-1 text-xs text-[#78f5b8]">None — all required items confirmed!</p>
+            ) : (
+              <ul className="mt-2 flex flex-wrap gap-1.5">
+                {missingIngredients.map((item) => (
+                  <li
+                    key={item}
+                    className="rounded-lg border border-amber-400/25 bg-amber-950/30 px-2.5 py-1 text-[11px] font-medium text-amber-200"
+                  >
+                    {item}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         </section>
 
         <section className="rounded-2xl border border-[#254036] bg-[#101d17] p-5">

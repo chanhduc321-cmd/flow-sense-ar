@@ -133,11 +133,19 @@ export function computeMissingIngredients(
   plan: MealPlan,
   confirmedInventory: readonly IngredientMemory[],
 ): string[] {
-  const available = new Set(
-    confirmedInventory.map((item) => normalizeCanonicalName(item.canonicalName)),
+  const available = confirmedInventory.map((item) =>
+    normalizeCanonicalName(item.canonicalName),
   )
   return plan.requiredIngredients
-    .filter((req) => !available.has(normalizeCanonicalName(req.canonicalName)))
+    .filter((req) => {
+      const reqId = normalizeCanonicalName(req.canonicalName)
+      return !available.some(
+        (id) =>
+          id === reqId ||
+          (id.length >= 3 && reqId.includes(id)) ||
+          (reqId.length >= 3 && id.includes(reqId)),
+      )
+    })
     .map((req) => `${req.displayName} (${req.quantity} ${req.unit})`)
 }
 
@@ -180,7 +188,10 @@ function buildCompactAdaptationPrompt(
   }
 
   return [
-    "You are a culinary assistant adapting a meal plan to the ingredients actually found.",
+    "You are a practical culinary assistant adapting a meal plan to the ingredients actually confirmed.",
+    "Rules:",
+    "- If core/primary ingredients are missing and confirmedInventory cannot make a realistic dish, explicitly advise buying the missing essentials instead of forcing an unrealistic dish.",
+    "- If only secondary/supporting ingredients are missing, suggest practical substitutions from confirmedInventory.",
     "Return ONLY valid JSON matching this exact schema without markdown fences:",
     "{",
     '  "suggestedDishes": ["string"],',

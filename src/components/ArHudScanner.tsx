@@ -647,7 +647,10 @@ export function ArHudScanner() {
       const canonical = normalizeCanonicalName(req.canonicalName)
       return {
         id: `plan-${canonical}`,
+        canonicalName: canonical,
         displayName: req.displayName,
+        quantity: req.quantity,
+        unit: req.unit,
         quantityLabel: `${req.quantity} ${req.unit}`,
         confirmed: matchesConfirmed(canonical),
       }
@@ -667,16 +670,50 @@ export function ArHudScanner() {
             (p.length >= 3 && canonical.includes(p)),
         )
       })
-      .map((item) => ({
-        id: `extra-${item.id}`,
-        displayName: item.displayName,
-        quantityLabel: `${item.confirmedQuantity ?? item.estimatedCount ?? 1} ${item.unit ?? "pcs"}`,
-        confirmed: true,
-        isExtra: true,
-      }))
+      .map((item) => {
+        const qty = item.confirmedQuantity ?? item.estimatedCount ?? 1
+        const unit = item.unit ?? "pcs"
+        return {
+          id: `extra-${item.id}`,
+          canonicalName: normalizeCanonicalName(item.canonicalName),
+          displayName: item.displayName,
+          quantity: qty,
+          unit,
+          quantityLabel: `${qty} ${unit}`,
+          confirmed: true,
+          isExtra: true,
+        }
+      })
 
     return [...planRows, ...extraRows]
   }, [mealPlan, matchesConfirmed, confirmedItems])
+
+  function handleToggleHudListItem(item: HudListItem) {
+    if (!item.confirmed) {
+      commitInventory((prev) =>
+        upsertManualIngredient(prev, {
+          name: item.displayName,
+          quantity: item.quantity,
+          unit: item.unit,
+          timestamp: Date.now(),
+          source: "manual",
+        }),
+      )
+      return
+    }
+
+    commitInventory((prev) =>
+      prev.filter((inv) => {
+        const invCanonical = normalizeCanonicalName(inv.canonicalName)
+        const target = item.canonicalName
+        const isMatch =
+          invCanonical === target ||
+          (invCanonical.length >= 3 && target.includes(invCanonical)) ||
+          (target.length >= 3 && invCanonical.includes(target))
+        return !isMatch
+      }),
+    )
+  }
 
   const canCloudFocus = isOnline && isFirebaseConfigured()
   const sourceLabel = modelStatus === "ready"
@@ -733,6 +770,7 @@ export function ArHudScanner() {
             sourceLabel={sourceLabel}
             cloudFocus={canCloudFocus}
             focusBusy={focusBusy || cloudFocusBusy}
+            onToggleListItem={handleToggleHudListItem}
             onShutter={handleShutter}
             onInventory={() => inventoryDialogRef.current?.showModal()}
             onSettings={() => settingsDialogRef.current?.showModal()}

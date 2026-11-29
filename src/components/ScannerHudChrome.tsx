@@ -17,7 +17,10 @@ import {
 
 export type HudListItem = {
   id: string
+  canonicalName: string
   displayName: string
+  quantity: number
+  unit: string
   quantityLabel: string
   confirmed: boolean
   isExtra?: boolean
@@ -32,6 +35,7 @@ type ScannerHudChromeProps = {
   sourceLabel: string
   cloudFocus: boolean
   focusBusy: boolean
+  onToggleListItem: (item: HudListItem) => void
   onShutter: () => void
   onInventory: () => void
   onSettings: () => void
@@ -46,6 +50,7 @@ export function ScannerHudChrome({
   sourceLabel,
   cloudFocus,
   focusBusy,
+  onToggleListItem,
   onShutter,
   onInventory,
   onSettings,
@@ -105,32 +110,41 @@ export function ScannerHudChrome({
           {listExpanded && listItems.length > 0 && (
             <ul
               aria-label="Scan items checklist"
-              className="max-h-44 w-full space-y-1 overflow-y-auto rounded-xl border border-white/10 bg-black/30 px-2.5 py-2 text-[11px] backdrop-blur-sm sm:max-h-60"
+              className="hud-scroll max-h-44 w-full space-y-1 overflow-y-auto rounded-xl border border-white/10 bg-black/30 px-2.5 py-2 text-[11px] backdrop-blur-sm sm:max-h-60"
             >
               {listItems.map((item) => (
-                <li
-                  key={item.id}
-                  className={`flex items-center justify-between gap-2 ${
-                    item.confirmed ? "text-[#78f5b8]" : "text-white/85"
-                  }`}
-                >
-                  <span className="inline-flex min-w-0 items-center gap-1.5">
-                    {item.confirmed ? (
-                      <Check className="h-3 w-3 shrink-0 text-[#78f5b8]" aria-hidden="true" />
-                    ) : (
-                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-white/45" />
-                    )}
-                    <span
-                      className={`truncate font-medium ${
-                        item.confirmed && !item.isExtra ? "line-through opacity-80" : ""
-                      }`}
-                    >
-                      {item.displayName}
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    onClick={() => onToggleListItem(item)}
+                    aria-pressed={item.confirmed}
+                    title={
+                      item.confirmed
+                        ? `Tap to uncheck ${item.displayName}`
+                        : `Tap to confirm ${item.displayName} (${item.quantityLabel})`
+                    }
+                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-1.5 py-1 text-left transition hover:bg-white/10 active:scale-[0.99] ${
+                      item.confirmed ? "text-[#78f5b8]" : "text-white/90"
+                    }`}
+                  >
+                    <span className="inline-flex min-w-0 items-center gap-1.5">
+                      {item.confirmed ? (
+                        <Check className="h-3 w-3 shrink-0 text-[#78f5b8]" aria-hidden="true" />
+                      ) : (
+                        <span className="h-2 w-2 shrink-0 rounded-full border border-white/55" />
+                      )}
+                      <span
+                        className={`truncate font-medium ${
+                          item.confirmed && !item.isExtra ? "line-through opacity-80" : ""
+                        }`}
+                      >
+                        {item.displayName}
+                      </span>
                     </span>
-                  </span>
-                  <span className="tabular-nums shrink-0 text-[10px] text-white/70">
-                    {item.quantityLabel}
-                  </span>
+                    <span className="tabular-nums shrink-0 text-[10px] text-white/70">
+                      {item.quantityLabel}
+                    </span>
+                  </button>
                 </li>
               ))}
             </ul>

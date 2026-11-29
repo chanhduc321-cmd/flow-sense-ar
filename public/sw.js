@@ -1,18 +1,18 @@
-const CACHE_NAME = "flowsense-ar-v3"
+const CACHE_NAME = "flowsense-ar-v4"
+
+const APP_ROUTES = ["/", "/plan", "/scan", "/adapt", "/cook"]
 
 const PRECACHE_URLS = [
-  "/",
-  "/plan",
-  "/scan",
+  ...APP_ROUTES,
   "/scan?detector=lite0",
+  "/icon.svg",
+  "/scenes/counter-wide.webp",
   "/fridge-detector.mjs",
   "/fridge/model.onnx",
   "/fridge/classes.txt",
   "/fridge/ort.webgpu.min.mjs",
   "/fridge/ort-wasm-simd-threaded.jsep.mjs",
   "/fridge/ort-wasm-simd-threaded.jsep.wasm",
-  "/adapt",
-  "/cook",
   "/mediapipe/efficientdet_lite0.tflite",
   "/mediapipe/efficientdet_lite2.tflite",
   "/mediapipe/wasm/vision_wasm_internal.js",
@@ -27,9 +27,18 @@ self.addEventListener("install", (event) => {
       .open(CACHE_NAME)
       .then(async (cache) => {
         await cache.addAll(PRECACHE_URLS)
-        const html = await (await cache.match("/scan")).text()
-        const chunks = new Set(Array.from(html.matchAll(/(?:src|href)="(\/_next\/static\/[^"]+\.(?:js|css))"/g), match => match[1]))
-        await cache.addAll([...chunks])
+        const chunks = new Set()
+        for (const route of APP_ROUTES) {
+          const cachedRoute = await cache.match(route)
+          if (!cachedRoute) continue
+          const html = await cachedRoute.text()
+          for (const match of html.matchAll(/(?:src|href)="(\/_next\/static\/[^"]+\.(?:js|css))"/g)) {
+            chunks.add(match[1])
+          }
+        }
+        if (chunks.size > 0) {
+          await cache.addAll([...chunks])
+        }
       })
       .catch(() => {
         // Ignore individual precache failures in dev mode.
