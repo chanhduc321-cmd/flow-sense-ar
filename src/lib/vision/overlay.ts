@@ -189,7 +189,7 @@ function drawTwoPaneLabel(
   const leftWidth = ctx.measureText(name).width + 16
 
   ctx.font = "500 11px system-ui, sans-serif"
-  const rightWidth = ctx.measureText(caloriesText).width + 16
+  const rightWidth = caloriesText ? ctx.measureText(caloriesText).width + 16 : 0
 
   const totalWidth = leftWidth + rightWidth
   const height = 26
@@ -268,7 +268,7 @@ export class HudOverlayRenderer {
 
       state.displayedCalories = lerp(
         state.displayedCalories,
-        item.track.estimatedCaloriesPerServing,
+        item.track.estimatedCaloriesPerServing ?? 0,
         alpha,
       )
       state.opacity = lerp(state.opacity, 1, alpha)
@@ -297,7 +297,7 @@ export class HudOverlayRenderer {
         ctx.stroke()
 
         const roundedKcal = Math.round(state.displayedCalories)
-        const caloriesText = `~${roundedKcal} kcal est. · ${item.track.standardServing}`
+        const caloriesText = item.track.estimatedCaloriesPerServing == null ? "" : `~${roundedKcal} kcal est. · ${item.track.standardServing}`
         drawTwoPaneLabel(
           ctx,
           state.box,

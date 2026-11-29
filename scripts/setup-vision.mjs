@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { cp, mkdir, readFile, writeFile } from "node:fs/promises"
 import { fileURLToPath } from "node:url"
 
@@ -39,3 +40,25 @@ for (const { file, url } of models) {
 }
 
 console.log(`MediaPipe assets ready at ${fileURLToPath(publicAssets)}`)
+
+const fridge = new URL("../public/fridge/", import.meta.url)
+const revision = "efd07f21962e1a1d9d21b102ab870e1fa2f88980"
+await mkdir(fridge, { recursive: true })
+for (const [file, expected] of Object.entries({
+  "model.onnx": "dae54cf97d92d944b6a8b7efc8fd240955a0cc31508319736892d0cc39aa0bc8",
+  "classes.txt": "0018eb1fdedee5c62b32141ea1347066bdb73ed9e2e90ac77bcb061bd1ea99b9",
+})) {
+  const path = new URL(file, fridge)
+  const hash = bytes => createHash("sha256").update(bytes).digest("hex")
+  const existing = await readFile(path).catch(() => null)
+  if (existing && hash(existing) === expected) continue
+  const response = await fetch(`https://huggingface.co/BeimingJingli/smart-fridge-yolo11n/resolve/${revision}/${file}`)
+  if (!response.ok) throw Error(`Download failed for ${file}: ${response.status}`)
+  const bytes = Buffer.from(await response.arrayBuffer())
+  if (hash(bytes) !== expected) throw Error(`Checksum mismatch for ${file}`)
+  await writeFile(path, bytes)
+}
+for (const file of ["ort.webgpu.min.mjs", "ort-wasm-simd-threaded.jsep.mjs", "ort-wasm-simd-threaded.jsep.wasm"]) {
+  await cp(new URL(`../node_modules/onnxruntime-web/dist/${file}`, import.meta.url), new URL(file, fridge))
+}
+console.log("Smart Fridge weights and ONNX runtime ready")

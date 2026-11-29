@@ -10,8 +10,8 @@ export type FoodDetection = {
   displayName: string
   confidence: number
   boundingBox: BoundingBox
-  estimatedCaloriesPerServing: number
-  standardServing: string
+  estimatedCaloriesPerServing?: number
+  standardServing?: string
 }
 
 export interface FoodDetector {

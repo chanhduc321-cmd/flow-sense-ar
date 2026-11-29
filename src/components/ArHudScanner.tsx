@@ -17,11 +17,13 @@ import type { MealPlan } from "@/lib/types/meal-workflow"
 import type { FoodDetection, FoodDetector } from "@/lib/vision/food-detector"
 import {
   MediaPipeFoodDetector,
-  type MediaPipeModelVariant,
+
   SUPPORTED_FOOD_ITEMS,
 } from "@/lib/vision/mediapipe-food-detector"
 import { ObjectTracker, type TrackedFoodObject } from "@/lib/vision/object-tracker"
 import { HudOverlayRenderer, type HudTrackInput } from "@/lib/vision/overlay"
+
+import { SmartFridgeDetector } from "@/lib/vision/smart-fridge-detector"
 
 const DETECTION_INTERVAL_MS = 100
 const MAX_UNDO_STEPS = 20
@@ -103,7 +105,11 @@ export function ArHudScanner() {
   const requestRef = useRef(0)
   const [status, setStatus] = useState<"idle" | "starting" | "live">("idle")
   const [modelStatus, setModelStatus] = useState<"idle" | "loading" | "ready" | "error">("idle")
-  const [modelVariant, setModelVariant] = useState<MediaPipeModelVariant>("lite0")
+  const lite0 = useSyncExternalStore(subscribeOnline, () => new URLSearchParams(location.search).get("detector") === "lite0", () => false)
+  const modelName = lite0 ? "EfficientDet-Lite0" : "Smart Fridge YOLO11n"
+  const [fridgeLabels, setFridgeLabels] = useState<readonly string[]>([])
+  const labels = lite0 ? SUPPORTED_FOOD_ITEMS.map(item => item.displayName) : fridgeLabels
+  const [timings, setTimings] = useState("")
   const [detectMs, setDetectMs] = useState<number | null>(null)
   const [mirrored, setMirrored] = useState(false)
   const [trackedItems, setTrackedItems] = useState<TrackedFoodObject[]>([])
@@ -209,6 +215,8 @@ export function ArHudScanner() {
     let lastDetectAt = 0
     let isDetecting = false
     let fpsWindowStart = performance.now()
+    const latencies: number[] = []
+    let warmed = false
     let detectFrameCount = 0
     let canvasFrameCount = 0
     const tracker = trackerRef.current
@@ -237,7 +245,13 @@ export function ArHudScanner() {
             if (!active) return
             const finishedAt = performance.now()
             detectFrameCount += 1
-            setDetectMs(Math.round(finishedAt - detectStart))
+            const latency = finishedAt - detectStart
+            if (warmed) {
+              latencies.push(latency)
+              if (latencies.length > 300) latencies.shift()
+            }
+            warmed = true
+            setDetectMs(Math.round(latency))
             const nextTracks = tracker.update(detections, finishedAt)
             tracksRef.current = nextTracks
 
@@ -268,8 +282,11 @@ export function ArHudScanner() {
               setTrackedItems(nextTracks)
             }
           })
-          .catch(() => {
-            // Keep render loop alive across transient frame decode errors.
+          .catch((cause) => {
+            if (active && detector instanceof SmartFridgeDetector) {
+              setModelError(String(cause))
+              setModelStatus("error")
+            }
           })
           .finally(() => {
             isDetecting = false
@@ -300,6 +317,11 @@ export function ArHudScanner() {
       }
 
       if (now - fpsWindowStart >= 1000) {
+        const sorted = [...latencies].sort((a,b) => a-b)
+        if (sorted.length) {
+          const percentile = (q: number) => Math.round(sorted[Math.ceil(sorted.length * q) - 1])
+          setTimings(`p50 ${percentile(0.5)} / p95 ${percentile(0.95)} ms`)
+        }
         const elapsedSec = (now - fpsWindowStart) / 1000
         window.dispatchEvent(
           new CustomEvent("flowsense:fps", {
@@ -349,40 +371,25 @@ export function ArHudScanner() {
     setStatus("idle")
   }
 
-  async function ensureDetectorReady(variant: MediaPipeModelVariant = modelVariant) {
+  async function ensureDetectorReady() {
     setModelError("")
     setModelStatus((prev) => (prev === "ready" ? prev : "loading"))
     try {
       if (!detectorRef.current) {
-        detectorRef.current = new MediaPipeFoodDetector({ modelVariant: variant })
+        detectorRef.current = lite0 ? new MediaPipeFoodDetector({ modelVariant: "lite0" }) : new SmartFridgeDetector()
       }
-      await detectorRef.current.initialize()
+      const detector = detectorRef.current
+      await detector.initialize()
+      if (mountedRef.current && detector instanceof SmartFridgeDetector) setFridgeLabels(detector.supportedLabels)
       if (mountedRef.current) {
         setModelStatus("ready")
       }
-    } catch {
+    } catch (cause) {
       if (!mountedRef.current) return
+      detectorRef.current?.dispose()
+      detectorRef.current = null
       setModelStatus("error")
-      setModelError("Could not load the local food detection model from /mediapipe/.")
-    }
-  }
-
-  function switchModelVariant(nextVariant: MediaPipeModelVariant) {
-    if (nextVariant === modelVariant) return
-    setModelVariant(nextVariant)
-    detectorRef.current?.dispose()
-    detectorRef.current = null
-    trackerRef.current.reset()
-    overlayRef.current.reset()
-    tracksRef.current = []
-    lastSummaryRef.current = ""
-    setTrackedItems([])
-
-    if (status === "live" || status === "starting") {
-      setModelStatus("loading")
-      void ensureDetectorReady(nextVariant)
-    } else {
-      setModelStatus("idle")
+      setModelError(`Could not load ${modelName}: ${String(cause)}`)
     }
   }
 
@@ -539,13 +546,10 @@ export function ArHudScanner() {
         >
           {focusBusy ? "Focus Scanning…" : "Focus Scan (1 frame)"}
         </button>
-        <button
-          type="button"
-          onClick={() => switchModelVariant(modelVariant === "lite2" ? "lite0" : "lite2")}
-          className="rounded-lg border border-white/15 bg-[#171e19] px-4 py-3 text-sm font-medium text-zinc-200 hover:bg-white/10"
-        >
-          Model: {modelVariant === "lite2" ? "Lite2" : "Lite0"}
-        </button>
+        <a href={lite0 ? "/scan" : "/scan?detector=lite0"} className="rounded-lg border border-white/15 px-4 py-3 text-sm">
+          Switch to {lite0 ? "Smart Fridge" : "Lite0"}
+        </a>
+        <span>{modelName}</span>
         <span
           className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium ${
             isOnline
@@ -563,7 +567,7 @@ export function ArHudScanner() {
         <span className="text-sm text-zinc-300" role="status">
           {modelStatus === "loading" && "Loading local vision model…"}
           {modelStatus === "ready" &&
-            `Local food detector ready (${modelVariant === "lite2" ? "EfficientDet-Lite2" : "EfficientDet-Lite0"}${detectMs !== null ? ` · ${detectMs} ms` : ""})`}
+            `Local food detector ready (${modelName}${detectMs !== null ? ` · ${detectMs} ms · ${timings}` : ""})`}
           {modelStatus === "idle" && "Vision model loads when camera starts"}
           {modelStatus === "error" && "Vision model unavailable"}
         </span>
@@ -725,7 +729,7 @@ export function ArHudScanner() {
               >
                 <span className="font-medium">{track.displayName}</span>
                 <span className="ml-2 text-zinc-400">
-                  ~{track.estimatedCaloriesPerServing} kcal / {track.standardServing}
+                  {track.estimatedCaloriesPerServing != null && `~${track.estimatedCaloriesPerServing} kcal / ${track.standardServing}`}
                 </span>
                 <span
                   className={`ml-2 rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
@@ -743,18 +747,18 @@ export function ArHudScanner() {
       </div>
       <div className="mt-4 rounded-xl border border-white/10 bg-[#171e19] p-4">
         <h2 className="text-sm font-medium text-zinc-200">
-          Supported food labels ({SUPPORTED_FOOD_ITEMS.length})
+          Supported food labels ({labels.length})
         </h2>
         <p className="mt-1 text-xs text-zinc-400">
-          EfficientDet-Lite0 detects these food categories. Calorie figures are estimates per standard serving.
+          {modelName} labels appear when loaded. Calorie figures are estimates per standard serving.
         </p>
         <ul className="mt-3 flex flex-wrap gap-2" aria-label="Supported food labels">
-          {SUPPORTED_FOOD_ITEMS.map((item) => (
+          {labels.map((label) => (
             <li
-              key={item.label}
+              key={label}
               className="rounded-md border border-white/10 bg-[#111713] px-2.5 py-1 text-xs text-zinc-200"
             >
-              {item.displayName}
+              {label}
             </li>
           ))}
         </ul>

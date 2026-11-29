@@ -6,8 +6,8 @@ export type TrackedFoodObject = {
   displayName: string
   confidence: number
   boundingBox: BoundingBox
-  estimatedCaloriesPerServing: number
-  standardServing: string
+  estimatedCaloriesPerServing?: number
+  standardServing?: string
   firstSeenAt: number
   lastSeenAt: number
   stableMs: number
