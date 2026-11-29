@@ -154,9 +154,10 @@ function drawScanningLabel(
   box: CanvasBox,
   canvasWidth: number,
   labelOffsetY: number,
+  name: string,
 ) {
   ctx.font = "600 11px system-ui, sans-serif"
-  const text = "SCANNING"
+  const text = `SCANNING · ${name}`
   const padX = 8
   const height = 22
   const width = ctx.measureText(text).width + padX * 2
@@ -189,7 +190,7 @@ function drawTwoPaneLabel(
   const leftWidth = ctx.measureText(name).width + 16
 
   ctx.font = "500 11px system-ui, sans-serif"
-  const rightWidth = ctx.measureText(caloriesText).width + 16
+  const rightWidth = caloriesText ? ctx.measureText(caloriesText).width + 16 : 0
 
   const totalWidth = leftWidth + rightWidth
   const height = 26
@@ -255,7 +256,7 @@ export class HudOverlayRenderer {
         state = {
           box: { ...targetBox },
           displayedCalories: 0,
-          opacity: 0,
+          opacity: 1,
           labelOffsetY: 6,
         }
         this.states.set(item.track.trackId, state)
@@ -268,7 +269,7 @@ export class HudOverlayRenderer {
 
       state.displayedCalories = lerp(
         state.displayedCalories,
-        item.track.estimatedCaloriesPerServing,
+        item.track.estimatedCaloriesPerServing ?? 0,
         alpha,
       )
       state.opacity = lerp(state.opacity, 1, alpha)
@@ -279,7 +280,7 @@ export class HudOverlayRenderer {
 
       if (item.matchState === "scanning") {
         drawCornerBrackets(ctx, state.box)
-        drawScanningLabel(ctx, state.box, viewport.canvasWidth, state.labelOffsetY)
+        drawScanningLabel(ctx, state.box, viewport.canvasWidth, state.labelOffsetY, item.track.displayName)
       } else {
         const isMatched = item.matchState === "matched"
         ctx.fillStyle = isMatched ? "rgba(52, 211, 153, 0.08)" : "rgba(251, 191, 36, 0.08)"
@@ -297,7 +298,7 @@ export class HudOverlayRenderer {
         ctx.stroke()
 
         const roundedKcal = Math.round(state.displayedCalories)
-        const caloriesText = `~${roundedKcal} kcal est. · ${item.track.standardServing}`
+        const caloriesText = item.track.estimatedCaloriesPerServing == null ? "" : `~${roundedKcal} kcal est. · ${item.track.standardServing}`
         drawTwoPaneLabel(
           ctx,
           state.box,

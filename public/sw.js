@@ -1,9 +1,16 @@
-const CACHE_NAME = "flowsense-ar-v2"
+const CACHE_NAME = "flowsense-ar-v3"
 
 const PRECACHE_URLS = [
   "/",
   "/plan",
   "/scan",
+  "/scan?detector=lite0",
+  "/fridge-detector.mjs",
+  "/fridge/model.onnx",
+  "/fridge/classes.txt",
+  "/fridge/ort.webgpu.min.mjs",
+  "/fridge/ort-wasm-simd-threaded.jsep.mjs",
+  "/fridge/ort-wasm-simd-threaded.jsep.wasm",
   "/adapt",
   "/cook",
   "/mediapipe/efficientdet_lite0.tflite",
@@ -18,7 +25,12 @@ self.addEventListener("install", (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => cache.addAll(PRECACHE_URLS))
+      .then(async (cache) => {
+        await cache.addAll(PRECACHE_URLS)
+        const html = await (await cache.match("/scan")).text()
+        const chunks = new Set(Array.from(html.matchAll(/(?:src|href)="(\/_next\/static\/[^"]+\.(?:js|css))"/g), match => match[1]))
+        await cache.addAll([...chunks])
+      })
       .catch(() => {
         // Ignore individual precache failures in dev mode.
       })
@@ -46,8 +58,8 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url)
   if (url.origin !== self.location.origin) return
 
-  // Cache-first for local MediaPipe models and WASM (static binary assets).
-  if (url.pathname.startsWith("/mediapipe/")) {
+  // Cache-first for local Smart Fridge ONNX, MediaPipe models, and WASM binaries.
+  if (url.pathname.startsWith("/fridge/") || url.pathname.startsWith("/mediapipe/")) {
     event.respondWith(
       caches.match(request).then((cached) => {
         if (cached) return cached
