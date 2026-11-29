@@ -34,7 +34,7 @@ Real-world physical workflows (grocery shopping, retail shelf audits, field insp
 
 ### 📷 2-Tier Hybrid Vision (Snapchat-Style AR HUD)
 - **Tier 1 — Local Realtime AR (60 FPS, 100% Offline):** Runs **Smart Fridge YOLO11n ONNX** (30 real grocery classes, `10.13 MB`) inside a dedicated **Web Worker** (`public/fridge-detector.mjs`, WebGPU with WASM fallback) behind the swappable `FoodDetector` interface, with IoU tracking (`0.35`, `750 ms` stability lock) and human-in-the-loop confirmation.
-- **Tier 2 — On-Demand AI Focus Scan (Freeze Frame + Gemini `box2d`):** If local AR doesn't recognize a long-tail item, an **Auto-Tip** prompts 1-tap **AI Focus Scan** — freezing the frame, sending 1 compressed JPEG to `gemini-3.5-flash-lite` (`ONLY_IN_CLOUD`), drawing interactive **2D bounding boxes** (`[ymin, xmin, ymax, xmax]`), and letting users adjust quantities (`− / +`) and check/uncheck items before committing. Cleanly disables with a clear tooltip when offline.
+- **Tier 2 — On-Demand AI Focus Scan (Freeze Frame + Gemini `box2d`):** Tap the central Snapchat-style shutter button to freeze 1 frame, send a compressed JPEG to `gemini-3.5-flash-lite` (`ONLY_IN_CLOUD`), draw `box2d` (`[ymin, xmin, ymax, xmax]`) bounding boxes on the frozen image, and review/adjust quantities (`− / +`) with checkboxes before adding to Inventory. When offline, the shutter automatically falls back to local **MediaPipe EfficientDet-Lite2** Focus Scan.
 - **1-Tap Transparent Left Checklist:** Tap any item directly on the camera HUD to toggle confirmation without blocking the viewfinder.
 
 ### 🍳 Interactive Execution & QC Audit Trail
@@ -169,18 +169,18 @@ flow-sense-ar/
 
 ---
 
-## 📊 Measured Performance (Desktop Chrome)
+## 📊 Measured Performance
 
-- **Smart Fridge YOLO11n (Web Worker, WebGPU):** `42–50 ms` p50 latency · `9–11` detect FPS · **`60` Canvas FPS** (both online and offline)
-- **Cloud Plan / Focus Scan (`gemini-3.5-flash-lite`):** ~`2 s` typical latency
-- **On-Device Adaptation (Gemini Nano):** Zero network dependency when offline; cached instant repeat responses (`0 ms` cache hit)
+- **Smart Fridge YOLO11n (Web Worker, Desktop Chrome smoke test — see [`docs/smart-fridge-trial.md`](docs/smart-fridge-trial.md)):** `42–50 ms` p50 latency · `9–11` detect FPS · **`60` Canvas FPS** (online and offline)
+- **Cloud Plan / Focus Scan (`gemini-3.5-flash-lite`, manual verification):** ~`2 s` typical latency
+- **On-Device Adaptation (Gemini Nano):** Verified working offline on Desktop Chrome; repeated identical inputs served from in-memory cache (`0 ms` cache hit)
 
 ---
 
 ## 🐛 Known Limitations
 
 - **On-Device Gemini Nano:** Requires Desktop Chrome with Built-in AI (`LanguageModel`) available; non-Nano browsers automatically fall back to Firebase Gemini Cloud after one-time user consent.
-- **Cloud Focus Scan (`box2d`):** Requires internet (`ONLY_IN_CLOUD`) and cleanly disables when offline while local 30-class YOLO11n + manual 1-tap checklist continue working.
+- **Cloud Focus Scan (`box2d`):** Requires internet (`ONLY_IN_CLOUD`); when offline, the shutter falls back to local MediaPipe Lite2 Focus Scan while 30-class YOLO11n and the 1-tap checklist continue working.
 
 ---
 
