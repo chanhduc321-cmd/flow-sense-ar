@@ -1,14 +1,14 @@
-# PantryLens AR
+# FlowSense AR
 
-Read the [master specification](docs/master-specification.md) before changing product behavior. Start with the earliest incomplete milestone in the [README](README.md). Follow the [milestone checklists](docs/task/README.md) and verify the current milestone against its acceptance criteria before moving on.
+Read the [master specification](docs/master-specification.md) and [source structure](docs/source-structure.md) before changing product behavior. Follow the [milestone checklists](docs/task/README.md) and [improvement checklist](docs/improve/checklist.md), and verify changes against acceptance criteria before committing.
 
 ## Keep implementation simple
 
-- **Build the smallest verifiable flow for the current milestone.** Introduce an abstraction, dependency, or extra layer only when it serves a current acceptance criterion, preserves a boundary required by the spec, or addresses a measured problem. Prefer direct calls and local logic by default. `FoodDetector` is a required boundary for replacing the vision model.
-- **Keep code close to its caller.** Keep route entry points in `src/app/` and scanner UI and coordination in `src/components/ArHudScanner.tsx`. Put vision, inventory, and AI logic with distinct responsibilities in `src/lib/` as their milestones are implemented. Keep camera, canvas, IndexedDB, and on-device APIs inside client components or client-side modules.
-- **Give each kind of state one owner.** The detector returns per-frame observations. The tracker owns temporary visual IDs. The inventory owns persistent ingredient identities and confirmed quantities. Derive display values from their source state.
-- **Use SDKs at their integration boundaries.** Check the installed MediaPipe and Firebase types and official documentation before using their APIs. Keep the AI router's functions named for the product workflows in the spec. Validate model output before using it as application data.
-- **Measure before adding complexity for performance.** Throttle detection separately from canvas rendering as specified. Check responsiveness on desktop Chrome and use a Web Worker where supported and beneficial.
+- **Build the smallest verifiable flow.** Introduce an abstraction, dependency, or extra layer only when it serves a current acceptance criterion, preserves a boundary required by the spec, or addresses a measured problem. Prefer direct calls and local logic by default. `FoodDetector` is a required boundary for replacing the vision model (`SmartFridgeDetector` YOLO11n Web Worker + `MediaPipeFoodDetector`).
+- **Keep code close to its caller.** Keep route entry points in `src/app/` and scanner UI and coordination in `src/components/ArHudScanner.tsx` (with HUD chrome split into `ScannerHudChrome.tsx` and `FrozenFocusOverlay.tsx`). Put vision, inventory, context routing, and AI logic with distinct responsibilities in `src/lib/`. Keep camera, canvas, IndexedDB, and on-device APIs inside client components or client-side modules.
+- **Give each kind of state one owner.** The detector returns per-frame observations. The tracker owns temporary visual IDs. The inventory owns persistent ingredient identities and confirmed quantities. `context-evaluator.ts` owns pure 3-tier routing decisions and complexity scoring (`0–100`). `ai-router.ts` executes Firebase AI Logic calls and emits real telemetry/routing events. Derive display values from their source state.
+- **Use SDKs at their integration boundaries.** Check the installed MediaPipe, ONNX Runtime, and Firebase types and official documentation before using their APIs. Keep the AI router's functions named for the product workflows in the spec. Validate model output before using it as application data.
+- **Measure before adding complexity for performance.** Throttle detection separately from canvas rendering. Keep Smart Fridge YOLO11n inference inside its dedicated Web Worker (`public/fridge-detector.mjs`).
 
 ## Verify the user flow
 
