@@ -5,6 +5,8 @@ ort.env.wasm.numThreads = 1
 const size = 640
 const canvas = new OffscreenCanvas(size, size)
 const ctx = canvas.getContext("2d", { willReadFrequently: true })
+const pixels = size * size
+const rgb = new Float32Array(3 * pixels)
 let session
 
 function overlap(a, b) {
@@ -23,8 +25,6 @@ async function detect(bitmap) {
   ctx.fillRect(0, 0, size, size)
   try { ctx.drawImage(bitmap, dx, dy, dw, dh) } finally { bitmap.close() }
   const rgba = ctx.getImageData(0, 0, size, size).data
-  const pixels = size * size
-  const rgb = new Float32Array(3 * pixels)
   for (let i = 0; i < pixels; i++) {
     rgb[i] = rgba[4 * i] / 255
     rgb[i + pixels] = rgba[4 * i + 1] / 255
@@ -39,7 +39,7 @@ async function detect(bitmap) {
     const data = output.data
     const candidates = []
     for (let i = 0; i < count; i++) {
-      let confidence = 0.65, index = -1
+      let confidence = 0.35, index = -1
       for (let c = 0; c < 30; c++) {
         const score = data[(4 + c) * count + i]
         if (score >= confidence) { confidence = score; index = c }

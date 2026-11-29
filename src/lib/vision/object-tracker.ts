@@ -10,6 +10,7 @@ export type TrackedFoodObject = {
   standardServing?: string
   firstSeenAt: number
   lastSeenAt: number
+  lockCandidateSince?: number
   stableMs: number
   isLocked: boolean
   isOccluded: boolean
@@ -60,7 +61,7 @@ export class ObjectTracker {
     this.lockDurationMs = options.lockDurationMs ?? DEFAULT_LOCK_DURATION_MS
   }
 
-  update(detections: readonly FoodDetection[], timestamp: number): TrackedFoodObject[] {
+  update(detections: readonly FoodDetection[], timestamp: number, lockConfidence = 0): TrackedFoodObject[] {
     // Keep tracks seen on the immediately preceding detection even if inference took > persistenceMs.
     const activeTracks = this.tracks.filter(
       (track) =>
@@ -97,7 +98,10 @@ export class ObjectTracker {
 
       const detection = detections[candidate.detectionIndex]
       const prev = activeTracks[candidate.trackIndex]
-      const stableMs = Math.max(0, timestamp - prev.firstSeenAt)
+      const lockCandidateSince = detection.confidence >= lockConfidence
+        ? prev.lockCandidateSince ?? timestamp
+        : undefined
+      const stableMs = lockCandidateSince === undefined ? 0 : timestamp - lockCandidateSince
 
       nextTracks.push({
         trackId: prev.trackId,
@@ -109,6 +113,7 @@ export class ObjectTracker {
         standardServing: detection.standardServing,
         firstSeenAt: prev.firstSeenAt,
         lastSeenAt: timestamp,
+        lockCandidateSince,
         stableMs,
         isLocked: prev.isLocked || stableMs >= this.lockDurationMs,
         isOccluded: false,
@@ -140,6 +145,7 @@ export class ObjectTracker {
         standardServing: detection.standardServing,
         firstSeenAt: timestamp,
         lastSeenAt: timestamp,
+        lockCandidateSince: detection.confidence >= lockConfidence ? timestamp : undefined,
         stableMs: 0,
         isLocked: false,
         isOccluded: false,

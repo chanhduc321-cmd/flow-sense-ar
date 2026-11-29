@@ -212,6 +212,7 @@ export function ArHudScanner() {
 
     let active = true
     let rafId = 0
+    let lastVideoTime = -1
     let lastDetectAt = 0
     let isDetecting = false
     let fpsWindowStart = performance.now()
@@ -231,12 +232,14 @@ export function ArHudScanner() {
         video &&
         detector &&
         !isDetecting &&
-        now - lastDetectAt >= DETECTION_INTERVAL_MS &&
+        video.currentTime !== lastVideoTime &&
+        now - lastDetectAt >= (detector instanceof SmartFridgeDetector ? 1000 / 15 : DETECTION_INTERVAL_MS) &&
         video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
         video.videoWidth > 0
       ) {
         isDetecting = true
         lastDetectAt = now
+        lastVideoTime = video.currentTime
         const detectStart = performance.now()
 
         void detector
@@ -252,7 +255,7 @@ export function ArHudScanner() {
             }
             warmed = true
             setDetectMs(Math.round(latency))
-            const nextTracks = tracker.update(detections, finishedAt)
+            const nextTracks = tracker.update(detections, detectStart, detector instanceof SmartFridgeDetector ? 0.65 : 0)
             tracksRef.current = nextTracks
 
             const lockedTracks = nextTracks.filter((track) => track.isLocked)

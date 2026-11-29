@@ -1,4 +1,4 @@
-const CACHE_NAME = "flowsense-fridge-v1"
+const CACHE_NAME = "flowsense-fridge-v2"
 
 const PRECACHE_URLS = [
   "/",

@@ -154,9 +154,10 @@ function drawScanningLabel(
   box: CanvasBox,
   canvasWidth: number,
   labelOffsetY: number,
+  name: string,
 ) {
   ctx.font = "600 11px system-ui, sans-serif"
-  const text = "SCANNING"
+  const text = `SCANNING · ${name}`
   const padX = 8
   const height = 22
   const width = ctx.measureText(text).width + padX * 2
@@ -255,7 +256,7 @@ export class HudOverlayRenderer {
         state = {
           box: { ...targetBox },
           displayedCalories: 0,
-          opacity: 0,
+          opacity: 1,
           labelOffsetY: 6,
         }
         this.states.set(item.track.trackId, state)
@@ -279,7 +280,7 @@ export class HudOverlayRenderer {
 
       if (item.matchState === "scanning") {
         drawCornerBrackets(ctx, state.box)
-        drawScanningLabel(ctx, state.box, viewport.canvasWidth, state.labelOffsetY)
+        drawScanningLabel(ctx, state.box, viewport.canvasWidth, state.labelOffsetY, item.track.displayName)
       } else {
         const isMatched = item.matchState === "matched"
         ctx.fillStyle = isMatched ? "rgba(52, 211, 153, 0.08)" : "rgba(251, 191, 36, 0.08)"
