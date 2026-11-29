@@ -1,9 +1,12 @@
 "use client"
 
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
-import Link from "next/link"
-import { ArrowRight, Check, Wifi, WifiOff } from "lucide-react"
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react"
+import { Check, ScanLine, X } from "lucide-react"
+import { FrozenFocusOverlay } from "@/components/FrozenFocusOverlay"
+import { InferenceMonitor } from "@/components/InferenceMonitor"
 import { InventoryTray } from "@/components/InventoryTray"
+import { ScannerHudChrome, type HudListItem } from "@/components/ScannerHudChrome"
+import { isFirebaseConfigured } from "@/lib/firebase"
 import {
   collectVisionIngredient,
   confirmIngredient,
@@ -14,10 +17,15 @@ import {
 } from "@/lib/inventory/inventory-store"
 import { loadInventory, loadMealPlan, saveInventory } from "@/lib/storage/indexed-db"
 import type { MealPlan } from "@/lib/types/meal-workflow"
+import {
+  captureVideoSnapshot,
+  runCloudFocusScan,
+  type CloudFocusItem,
+  type FrozenSnapshot,
+} from "@/lib/vision/cloud-focus-scan"
 import type { FoodDetection, FoodDetector } from "@/lib/vision/food-detector"
 import {
   MediaPipeFoodDetector,
-
   SUPPORTED_FOOD_ITEMS,
 } from "@/lib/vision/mediapipe-food-detector"
 import { ObjectTracker, type TrackedFoodObject } from "@/lib/vision/object-tracker"
@@ -86,7 +94,34 @@ function getOnlineSnapshot() {
   return typeof navigator !== "undefined" ? navigator.onLine : true
 }
 
+const settingsAction = "min-h-11 rounded-xl border border-white/15 px-3 py-2 text-sm font-semibold hover:bg-white/10 disabled:opacity-45"
+
+function ScannerSheet({ dialogRef, title, children }: {
+  dialogRef: RefObject<HTMLDialogElement | null>
+  title: string
+  children: ReactNode
+}) {
+  return (
+    <dialog
+      ref={dialogRef}
+      aria-label={title}
+      className="fixed inset-x-0 top-auto bottom-0 m-0 max-h-[85dvh] w-full max-w-none overflow-y-auto overscroll-contain rounded-t-3xl border border-[#315442] bg-[#101d17] p-4 pb-[max(1rem,env(safe-area-inset-bottom))] text-[#effaf5] shadow-2xl backdrop:bg-black/60 sm:inset-0 sm:m-auto sm:max-w-lg sm:rounded-3xl sm:p-6"
+    >
+      <div className="flex items-center justify-between gap-3">
+        <h2 className="text-lg font-extrabold">{title}</h2>
+        <button type="button" aria-label={"Close " + title.toLowerCase()} onClick={() => dialogRef.current?.close()}
+          className="grid size-11 shrink-0 place-items-center rounded-full hover:bg-white/10">
+          <X className="size-5" aria-hidden="true" />
+        </button>
+      </div>
+      {children}
+    </dialog>
+  )
+}
+
 export function ArHudScanner() {
+  const inventoryDialogRef = useRef<HTMLDialogElement>(null)
+  const settingsDialogRef = useRef<HTMLDialogElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -120,6 +155,11 @@ export function ArHudScanner() {
   const [focusBusy, setFocusBusy] = useState(false)
   const [focusNotice, setFocusNotice] = useState("")
   const [focusDetections, setFocusDetections] = useState<FoodDetection[]>([])
+  const [frozenSnapshot, setFrozenSnapshot] = useState<FrozenSnapshot | null>(null)
+  const [cloudFocusBusy, setCloudFocusBusy] = useState(false)
+  const [cloudFocusItems, setCloudFocusItems] = useState<CloudFocusItem[]>([])
+  const [cloudFocusLatencyMs, setCloudFocusLatencyMs] = useState<number | null>(null)
+  const cloudFocusAbortRef = useRef<AbortController | null>(null)
   const [error, setError] = useState("")
   const [modelError, setModelError] = useState("")
   const isOnline = useSyncExternalStore(subscribeOnline, getOnlineSnapshot, () => true)
@@ -152,6 +192,7 @@ export function ArHudScanner() {
     return () => {
       mountedRef.current = false
       requestRef.current += 1
+      cloudFocusAbortRef.current?.abort()
       stopTracks(streamRef.current)
       detectorRef.current?.dispose()
       detectorRef.current = null
@@ -371,6 +412,9 @@ export function ArHudScanner() {
     }
     setTrackedItems([])
     setDetectMs(null)
+    setFocusBusy(false)
+    setFocusNotice("")
+    setFocusDetections([])
     setStatus("idle")
   }
 
@@ -436,6 +480,8 @@ export function ArHudScanner() {
       return
     }
 
+    const request = requestRef.current
+    const isCurrent = () => mountedRef.current && requestRef.current === request
     setFocusBusy(true)
     setFocusNotice("")
     setFocusDetections([])
@@ -447,20 +493,107 @@ export function ArHudScanner() {
         })
       }
       await focusDetectorRef.current.initialize()
+      if (!isCurrent()) return
       const detections = await focusDetectorRef.current.detect(video, performance.now())
-      if (!mountedRef.current) return
+      if (!isCurrent()) return
 
       if (detections.length === 0) {
-        setFocusNotice("Focus Scan did not recognize a supported item. Add it manually below.")
+        setFocusNotice("Focus Scan did not recognize a supported item. Add it manually from Items.")
       } else {
         setFocusDetections(detections)
       }
     } catch {
-      if (mountedRef.current) {
-        setFocusNotice("Focus Scan could not run on this frame. You can add items manually below.")
+      if (isCurrent()) {
+        setFocusNotice("Focus Scan could not run on this frame. You can add items manually from Items.")
       }
     } finally {
-      if (mountedRef.current) setFocusBusy(false)
+      if (isCurrent()) setFocusBusy(false)
+    }
+  }
+
+  function clearFrozenFocus() {
+    cloudFocusAbortRef.current?.abort()
+    cloudFocusAbortRef.current = null
+    setFrozenSnapshot(null)
+    setCloudFocusBusy(false)
+    setCloudFocusItems([])
+    setCloudFocusLatencyMs(null)
+  }
+
+  function handleConfirmCloudFocusBatch(selected: CloudFocusItem[]) {
+    if (selected.length === 0) return
+    const now = Date.now()
+    commitInventory((prev) =>
+      selected.reduce(
+        (acc, item) =>
+          upsertManualIngredient(acc, {
+            name: item.displayName,
+            quantity: item.quantity,
+            unit: item.unit,
+            timestamp: now,
+            source: "vision",
+          }),
+        [...prev],
+      ),
+    )
+    setFocusNotice(
+      `Added ${selected.map((i) => `${i.displayName} (${i.quantity} ${i.unit})`).join(", ")} to Inventory.`,
+    )
+    clearFrozenFocus()
+  }
+
+  async function runAiFocusScan() {
+    const video = videoRef.current
+    if (!video || status !== "live" || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
+      return
+    }
+    if (!isOnline) {
+      setFocusNotice("Offline — AI Focus Scan (Cloud Vision) requires an internet connection.")
+      return
+    }
+    if (!isFirebaseConfigured()) {
+      setFocusNotice("Firebase is not configured in .env.local for AI Focus Scan.")
+      return
+    }
+
+    const snapshot = captureVideoSnapshot(video, mirrored)
+    if (!snapshot) {
+      setFocusNotice("Could not capture a camera frame. Please try again.")
+      return
+    }
+
+    cloudFocusAbortRef.current?.abort()
+    const controller = new AbortController()
+    cloudFocusAbortRef.current = controller
+
+    setFocusNotice("")
+    setFocusDetections([])
+    setFrozenSnapshot(snapshot)
+    setCloudFocusItems([])
+    setCloudFocusLatencyMs(null)
+    setCloudFocusBusy(true)
+
+    try {
+      const result = await runCloudFocusScan(snapshot, { signal: controller.signal })
+      if (!mountedRef.current || controller.signal.aborted) return
+      setCloudFocusItems(result.items)
+      setCloudFocusLatencyMs(result.latencyMs)
+      if (result.items.length === 0) {
+        setFocusNotice("AI Focus Scan found no food ingredients in this frame. Try another angle or add manually.")
+      }
+    } catch (cause) {
+      if (cause instanceof DOMException && cause.name === "AbortError") return
+      if (mountedRef.current) {
+        setFocusNotice(
+          cause instanceof Error
+            ? `AI Focus Scan failed: ${cause.message}`
+            : "AI Focus Scan could not analyze this frame. You can add items manually from Items.",
+        )
+      }
+    } finally {
+      if (mountedRef.current && !controller.signal.aborted) {
+        setCloudFocusBusy(false)
+      }
     }
   }
 
@@ -476,38 +609,99 @@ export function ArHudScanner() {
     })
   }
 
-  const confirmedIds = useMemo(
-    () =>
-      new Set(
-        inventory
-          .filter((item) => item.status === "confirmed")
-          .map((item) => normalizeCanonicalName(item.canonicalName)),
-      ),
+  const confirmedItems = useMemo(
+    () => inventory.filter((item) => item.status === "confirmed"),
     [inventory],
   )
+
+  const confirmedIds = useMemo(
+    () => new Set(confirmedItems.map((item) => normalizeCanonicalName(item.canonicalName))),
+    [confirmedItems],
+  )
+
+  const matchesConfirmed = useMemo(() => {
+    const idList = Array.from(confirmedIds)
+    return (planCanonical: string) => {
+      if (confirmedIds.has(planCanonical)) return true
+      return idList.some(
+        (id) =>
+          (id.length >= 3 && planCanonical.includes(id)) ||
+          (planCanonical.length >= 3 && id.includes(planCanonical)),
+      )
+    }
+  }, [confirmedIds])
 
   const missingPlanItems = useMemo(() => {
     if (!mealPlan) return []
     return mealPlan.requiredIngredients.filter(
-      (req) => !confirmedIds.has(normalizeCanonicalName(req.canonicalName)),
+      (req) => !matchesConfirmed(normalizeCanonicalName(req.canonicalName)),
     )
-  }, [mealPlan, confirmedIds])
+  }, [mealPlan, matchesConfirmed])
 
   const matchedPlanCount = mealPlan
     ? mealPlan.requiredIngredients.length - missingPlanItems.length
     : 0
 
+  const hudListItems = useMemo<HudListItem[]>(() => {
+    const planRows: HudListItem[] = (mealPlan?.requiredIngredients ?? []).map((req) => {
+      const canonical = normalizeCanonicalName(req.canonicalName)
+      return {
+        id: `plan-${canonical}`,
+        displayName: req.displayName,
+        quantityLabel: `${req.quantity} ${req.unit}`,
+        confirmed: matchesConfirmed(canonical),
+      }
+    })
+
+    const planCanonicals = (mealPlan?.requiredIngredients ?? []).map((req) =>
+      normalizeCanonicalName(req.canonicalName),
+    )
+
+    const extraRows: HudListItem[] = confirmedItems
+      .filter((item) => {
+        const canonical = normalizeCanonicalName(item.canonicalName)
+        return !planCanonicals.some(
+          (p) =>
+            p === canonical ||
+            (canonical.length >= 3 && p.includes(canonical)) ||
+            (p.length >= 3 && canonical.includes(p)),
+        )
+      })
+      .map((item) => ({
+        id: `extra-${item.id}`,
+        displayName: item.displayName,
+        quantityLabel: `${item.confirmedQuantity ?? item.estimatedCount ?? 1} ${item.unit ?? "pcs"}`,
+        confirmed: true,
+        isExtra: true,
+      }))
+
+    return [...planRows, ...extraRows]
+  }, [mealPlan, matchesConfirmed, confirmedItems])
+
+  const canCloudFocus = isOnline && isFirebaseConfigured()
+  const sourceLabel = modelStatus === "ready"
+    ? isOnline ? "On-device vision" : "On-device · Offline"
+    : modelStatus === "loading" ? "Starting recognition…" : modelStatus === "error" ? "Recognition unavailable" : "Camera live"
+
+  function handleShutter() {
+    if (status === "idle") void startCamera()
+    else if (status === "starting") stopCamera()
+    else if (canCloudFocus) void runAiFocusScan()
+    else void runFocusScan()
+  }
+
   return (
-    <section aria-label="Camera">
+    <section aria-label="Camera" data-camera-workspace>
       <div
         ref={containerRef}
-        className="relative grid h-[70dvh] min-h-[420px] max-h-[840px] w-full place-items-center overflow-hidden rounded-xl border border-white/10 bg-[#0b100d]"
+        className="relative grid h-[calc(100dvh-6.5rem)] min-h-[350px] max-h-[820px] w-full place-items-center overflow-hidden rounded-2xl border border-[#254036] bg-[#0b100d] sm:h-[calc(100dvh-8rem)] sm:min-h-[460px]"
       >
         <video
           ref={videoRef}
           muted
           playsInline
           aria-label="Live camera preview"
+          aria-hidden={status !== "live"}
           className={`absolute inset-0 h-full w-full object-contain ${
             mirrored ? "-scale-x-100" : ""
           }`}
@@ -518,164 +712,91 @@ export function ArHudScanner() {
           className="pointer-events-none absolute inset-0 h-full w-full"
         />
         {status !== "live" && (
-          <p className="relative px-5 text-center text-sm text-zinc-300" role="status">
-            {status === "starting" ? "Waiting for camera access…" : "Camera is off."}
-          </p>
+          <div className="relative z-10 grid justify-items-center gap-3 px-6 text-center">
+            <ScanLine className="size-12 text-[#78f5b8]/55" aria-hidden="true" />
+            <p className="text-lg font-extrabold text-[#effaf5]" role="status">
+              {status === "starting" ? "Waiting for camera access…" : "Ready to scan?"}
+            </p>
+            {status === "idle" && !error && (
+              <p className="max-w-[25ch] text-sm text-[#b0c5b8]">Start your camera and point it at your ingredients.</p>
+            )}
+            {error && <p className="max-w-[32ch] text-sm text-red-300" role="alert">{error}</p>}
+          </div>
+        )}
+        {!frozenSnapshot && (
+          <ScannerHudChrome
+            cameraStatus={status}
+            confirmed={mealPlan ? matchedPlanCount : confirmedIds.size}
+            target={mealPlan?.requiredIngredients.length ?? 0}
+            totalInventoryCount={confirmedItems.length}
+            listItems={hudListItems}
+            sourceLabel={sourceLabel}
+            cloudFocus={canCloudFocus}
+            focusBusy={focusBusy || cloudFocusBusy}
+            onShutter={handleShutter}
+            onInventory={() => inventoryDialogRef.current?.showModal()}
+            onSettings={() => settingsDialogRef.current?.showModal()}
+          />
+        )}
+        {frozenSnapshot && (
+          <FrozenFocusOverlay
+            snapshot={frozenSnapshot}
+            isScanning={cloudFocusBusy}
+            items={cloudFocusItems}
+            latencyMs={cloudFocusLatencyMs}
+            notice={focusNotice}
+            onConfirmSelected={handleConfirmCloudFocusBatch}
+            onResumeLive={clearFrozenFocus}
+          />
+        )}
+        {!frozenSnapshot && status === "live" && (focusNotice || modelError || focusDetections.length > 0) && (
+          <div className="glass-hud absolute inset-x-3 bottom-30 z-10 mx-auto max-h-[32%] max-w-lg space-y-3 overflow-y-auto rounded-xl p-3">
+            {modelError && <p className="text-sm text-amber-200" role="alert">{modelError}</p>}
+            {focusNotice && <p className="text-xs font-medium text-[#78f5b8]" role="status">{focusNotice}</p>}
+            {focusDetections.length > 0 && (
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-semibold text-emerald-300">
+                    Focus Scan found {focusDetections.length} item(s) — confirm to add:
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setFocusDetections([])}
+                    className="text-xs text-zinc-400 hover:text-zinc-200"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {focusDetections.map((det, idx) => (
+                    <button
+                      key={`${det.label}-${idx}`}
+                      type="button"
+                      onClick={() => {
+                        commitInventory((prev) =>
+                          upsertManualIngredient(prev, {
+                            name: det.displayName,
+                            quantity: 1,
+                            unit: "pcs",
+                            timestamp: Date.now(),
+                            source: "vision",
+                          }),
+                        )
+                        setFocusDetections((prev) => prev.filter((_, i) => i !== idx))
+                      }}
+                      className="rounded-lg border border-emerald-300/30 bg-emerald-950/40 px-3 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-900/50"
+                    >
+                      + Add {det.displayName} ({Math.round(det.confidence * 100)}%)
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
         )}
       </div>
-      {error && <p className="mt-3 text-sm text-red-300" role="alert">{error}</p>}
-      {modelError && <p className="mt-2 text-sm text-amber-300" role="alert">{modelError}</p>}
-      <div className="mt-4 flex flex-wrap items-center gap-4">
-        <button
-          type="button"
-          onClick={status === "idle" ? startCamera : stopCamera}
-          className="rounded-lg bg-emerald-300 px-5 py-3 font-semibold text-emerald-950 hover:bg-emerald-200"
-        >
-          {status === "idle" ? "Start camera" : status === "starting" ? "Cancel" : "Stop camera"}
-        </button>
-        <button
-          type="button"
-          onClick={() => setMirrored((prev) => !prev)}
-          aria-pressed={mirrored}
-          className="rounded-lg border border-white/15 bg-[#171e19] px-4 py-3 text-sm font-medium text-zinc-200 hover:bg-white/10"
-        >
-          {mirrored ? "Mirror: On" : "Mirror: Off"}
-        </button>
-        <button
-          type="button"
-          onClick={() => void runFocusScan()}
-          disabled={status !== "live" || focusBusy}
-          className="rounded-lg border border-emerald-300/40 bg-emerald-950/50 px-4 py-3 text-sm font-medium text-emerald-200 hover:bg-emerald-900/50 disabled:cursor-not-allowed disabled:opacity-40"
-        >
-          {focusBusy ? "Focus Scanning…" : "Focus Scan (1 frame)"}
-        </button>
-        <a href={lite0 ? "/scan" : "/scan?detector=lite0"} className="rounded-lg border border-white/15 px-4 py-3 text-sm">
-          Switch to {lite0 ? "Smart Fridge" : "Lite0"}
-        </a>
-        <span>{modelName}</span>
-        <span
-          className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium ${
-            isOnline
-              ? "border-emerald-400/25 bg-emerald-950/30 text-emerald-200"
-              : "border-amber-400/30 bg-amber-950/30 text-amber-200"
-          }`}
-        >
-          {isOnline ? (
-            <Wifi className="h-3.5 w-3.5" aria-hidden="true" />
-          ) : (
-            <WifiOff className="h-3.5 w-3.5" aria-hidden="true" />
-          )}
-          {isOnline ? "Online" : "Offline (local vision active)"}
-        </span>
-        <span className="text-sm text-zinc-300" role="status">
-          {modelStatus === "loading" && "Loading local vision model…"}
-          {modelStatus === "ready" &&
-            `Local food detector ready (${modelName}${detectMs !== null ? ` · ${detectMs} ms · ${timings}` : ""})`}
-          {modelStatus === "idle" && "Vision model loads when camera starts"}
-          {modelStatus === "error" && "Vision model unavailable"}
-        </span>
-      </div>
 
-      {(focusNotice || focusDetections.length > 0) && (
-        <div className="mt-4 rounded-xl border border-emerald-400/25 bg-[#171e19] p-4" role="status">
-          {focusNotice && <p className="text-xs text-zinc-300">{focusNotice}</p>}
-          {focusDetections.length > 0 && (
-            <div>
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-xs font-semibold text-emerald-300">
-                  Focus Scan found {focusDetections.length} item(s) — confirm to add:
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setFocusDetections([])}
-                  className="text-xs text-zinc-400 hover:text-zinc-200"
-                >
-                  Dismiss
-                </button>
-              </div>
-              <div className="mt-2 flex flex-wrap gap-2">
-                {focusDetections.map((det, idx) => (
-                  <button
-                    key={`${det.label}-${idx}`}
-                    type="button"
-                    onClick={() => {
-                      commitInventory((prev) =>
-                        upsertManualIngredient(prev, {
-                          name: det.displayName,
-                          quantity: 1,
-                          unit: "pcs",
-                          timestamp: Date.now(),
-                          source: "vision",
-                        }),
-                      )
-                      setFocusDetections((prev) => prev.filter((_, i) => i !== idx))
-                    }}
-                    className="rounded-lg border border-emerald-300/30 bg-emerald-950/40 px-3 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-900/50"
-                  >
-                    + Add {det.displayName} ({Math.round(det.confidence * 100)}%)
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
-      <InventoryTray
-        items={inventory}
-        canUndo={undoStack.length > 0}
-        isLoaded={isInventoryLoaded}
-        onConfirm={(id, quantity, unit) =>
-          commitInventory((prev) => confirmIngredient(prev, id, { quantity, unit }))
-        }
-        onUpdateQuantity={(id, quantity, unit) =>
-          commitInventory(
-            (prev) =>
-              prev.map((item) =>
-                item.id === id ? { ...item, confirmedQuantity: quantity, unit } : item,
-              ),
-            false,
-          )
-        }
-        onRemove={(id) => commitInventory((prev) => removeIngredient(prev, id))}
-        onAddManual={(name, quantity, unit) =>
-          commitInventory((prev) =>
-            upsertManualIngredient(prev, {
-              name,
-              quantity,
-              unit,
-              timestamp: Date.now(),
-              source: "manual",
-            }),
-          )
-        }
-        onUndo={handleUndo}
-        onReset={() => commitInventory(() => [])}
-      />
-
-      <div className="mt-6 rounded-xl border border-white/10 bg-[#171e19] p-4 sm:p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-sm font-semibold text-zinc-100">
-              {mealPlan
-                ? `Shopping Progress (${matchedPlanCount}/${mealPlan.requiredIngredients.length} confirmed)`
-                : "Ready to adapt your menu?"}
-            </h2>
-            <p className="mt-0.5 text-xs text-zinc-400">
-              {mealPlan
-                ? "Green AR boxes match your meal plan. Amber boxes are extra ingredients."
-                : "Create a meal plan in Plan or proceed to Adapt with your confirmed inventory."}
-            </p>
-          </div>
-          <Link
-            href="/adapt"
-            className="inline-flex items-center gap-2 rounded-lg bg-emerald-300 px-4 py-2.5 text-sm font-semibold text-emerald-950 hover:bg-emerald-200"
-          >
-            Finish Shopping
-            <ArrowRight className="h-4 w-4" aria-hidden="true" />
-          </Link>
-        </div>
-
+      <ScannerSheet dialogRef={inventoryDialogRef} title="Items">
         {mealPlan && missingPlanItems.length > 0 && (
           <div className="mt-4">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-amber-300">
@@ -706,66 +827,128 @@ export function ArHudScanner() {
             </div>
           </div>
         )}
-      </div>
+        <InventoryTray
+          items={inventory}
+          canUndo={undoStack.length > 0}
+          isLoaded={isInventoryLoaded}
+          onConfirm={(id, quantity, unit) =>
+            commitInventory((prev) => confirmIngredient(prev, id, { quantity, unit }))
+          }
+          onUpdateQuantity={(id, quantity, unit) =>
+            commitInventory(
+              (prev) =>
+                prev.map((item) =>
+                  item.id === id ? { ...item, confirmedQuantity: quantity, unit } : item,
+                ),
+              false,
+            )
+          }
+          onRemove={(id) => commitInventory((prev) => removeIngredient(prev, id))}
+          onAddManual={(name, quantity, unit) =>
+            commitInventory((prev) =>
+              upsertManualIngredient(prev, {
+                name,
+                quantity,
+                unit,
+                timestamp: Date.now(),
+                source: "manual",
+              }),
+            )
+          }
+          onUndo={handleUndo}
+          onReset={() => commitInventory(() => [])}
+        />
+      </ScannerSheet>
 
-      <div className="mt-6 rounded-xl border border-white/10 bg-[#171e19] p-4">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="text-sm font-medium text-zinc-200">
-            Active tracks ({trackedItems.length})
-          </h2>
-          <span className="text-xs text-zinc-400">
-            IoU 0.35 · 300ms buffer · 750ms lock
-          </span>
-        </div>
-        {trackedItems.length === 0 ? (
-          <p className="mt-2 text-xs text-zinc-400">
-            {status === "live"
-              ? "Point the camera at a supported food item to see live tracks."
-              : "Start the camera to track supported food items."}
-          </p>
-        ) : (
-          <ul className="mt-3 flex flex-wrap gap-2" aria-label="Active food tracks">
-            {trackedItems.map((track) => (
-              <li
-                key={track.trackId}
-                className="rounded-md border border-white/10 bg-[#111713] px-3 py-1.5 text-xs text-zinc-200"
-              >
-                <span className="font-medium">{track.displayName}</span>
-                <span className="ml-2 text-zinc-400">
-                  {track.estimatedCaloriesPerServing != null && `~${track.estimatedCaloriesPerServing} kcal / ${track.standardServing}`}
-                </span>
-                <span
-                  className={`ml-2 rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
-                    track.isLocked
-                      ? "bg-emerald-400/20 text-emerald-300"
-                      : "bg-zinc-700/60 text-zinc-300"
-                  }`}
-                >
-                  {track.isLocked ? "Locked" : "Scanning"}
-                </span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-      <div className="mt-4 rounded-xl border border-white/10 bg-[#171e19] p-4">
-        <h2 className="text-sm font-medium text-zinc-200">
-          Supported food labels ({labels.length})
-        </h2>
-        <p className="mt-1 text-xs text-zinc-400">
-          {modelName} labels appear when loaded. Calorie figures are estimates per standard serving.
+      <ScannerSheet dialogRef={settingsDialogRef} title="Scanner settings">
+        <p className="mt-2 text-sm text-[#caddd1]">{isOnline ? "Online" : "Offline"} · {modelName}</p>
+        <p className="mt-1 text-sm text-[#a1b6ab]">
+          {canCloudFocus ? "AI Focus sends one camera frame to Gemini Cloud. Local focus runs on this device." : "Focus scan runs on this device."}
         </p>
-        <ul className="mt-3 flex flex-wrap gap-2" aria-label="Supported food labels">
-          {labels.map((label) => (
-            <li
-              key={label}
-              className="rounded-md border border-white/10 bg-[#111713] px-2.5 py-1 text-xs text-zinc-200"
-            >
-              {label}
-            </li>
-          ))}
-        </ul>
-      </div>
+        <div className="mt-4 grid grid-cols-2 gap-2">
+          <button type="button" className={settingsAction} onClick={() => setMirrored((value) => !value)} aria-pressed={mirrored}>
+            Mirror: {mirrored ? "On" : "Off"}
+          </button>
+          <a className={settingsAction} href={lite0 ? "/scan" : "/scan?detector=lite0"}>
+            Use {lite0 ? "Smart Fridge" : "Lite0"}
+          </a>
+          {canCloudFocus && status === "live" && (
+            <button type="button" className={settingsAction} disabled={focusBusy} onClick={() => {
+              settingsDialogRef.current?.close()
+              void runFocusScan()
+            }}>Local focus</button>
+          )}
+          {status !== "idle" && (
+            <button type="button" className={settingsAction} onClick={() => {
+              settingsDialogRef.current?.close()
+              stopCamera()
+            }}>Stop camera</button>
+          )}
+        </div>
+        <InferenceMonitor embedded />
+        <details className="mt-4">
+          <summary className="cursor-pointer py-2 text-sm font-bold">Recognition details</summary>
+          {detectMs !== null && <p className="text-xs text-[#a1b6ab]">{detectMs} ms · {timings}</p>}
+          <div className="mt-6 rounded-xl border border-white/10 bg-[#171e19] p-4">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-medium text-zinc-200">
+                Active tracks ({trackedItems.length})
+              </h2>
+              <span className="text-xs text-zinc-400">
+                IoU 0.35 · 300ms buffer · 750ms lock
+              </span>
+            </div>
+            {trackedItems.length === 0 ? (
+              <p className="mt-2 text-xs text-zinc-400">
+                {status === "live"
+                  ? "Point the camera at a supported food item to see live tracks."
+                  : "Start the camera to track supported food items."}
+              </p>
+            ) : (
+              <ul className="mt-3 flex flex-wrap gap-2" aria-label="Active food tracks">
+                {trackedItems.map((track) => (
+                  <li
+                    key={track.trackId}
+                    className="rounded-md border border-white/10 bg-[#111713] px-3 py-1.5 text-xs text-zinc-200"
+                  >
+                    <span className="font-medium">{track.displayName}</span>
+                    <span className="ml-2 text-zinc-400">
+                      {track.estimatedCaloriesPerServing != null && `~${track.estimatedCaloriesPerServing} kcal / ${track.standardServing}`}
+                    </span>
+                    <span
+                      className={`ml-2 rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
+                        track.isLocked
+                          ? "bg-emerald-400/20 text-emerald-300"
+                          : "bg-zinc-700/60 text-zinc-300"
+                      }`}
+                    >
+                      {track.isLocked ? "Locked" : "Scanning"}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+          <div className="mt-4 rounded-xl border border-white/10 bg-[#171e19] p-4">
+            <h2 className="text-sm font-medium text-zinc-200">
+              Supported food labels ({labels.length})
+            </h2>
+            <p className="mt-1 text-xs text-zinc-400">
+              {modelName} labels appear when loaded. Calorie figures are estimates per standard serving.
+            </p>
+            <ul className="mt-3 flex flex-wrap gap-2" aria-label="Supported food labels">
+              {labels.map((label) => (
+                <li
+                  key={label}
+                  className="rounded-md border border-white/10 bg-[#111713] px-2.5 py-1 text-xs text-zinc-200"
+                >
+                  {label}
+                </li>
+              ))}
+            </ul>
+          </div>
+        </details>
+      </ScannerSheet>
     </section>
   )
 }

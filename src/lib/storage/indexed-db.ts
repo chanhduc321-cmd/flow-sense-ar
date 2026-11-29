@@ -4,7 +4,16 @@ import type {
   MealPlan,
   MenuAdaptation,
   TelemetryStats,
+  UserProfile,
 } from "@/lib/types/meal-workflow"
+
+export const SESSION_EVENT = "flowsense:session"
+
+function notifySessionChanged(): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(SESSION_EVENT))
+  }
+}
 
 const DB_NAME = "nutrisight-ar"
 const DB_VERSION = 1
@@ -125,24 +134,52 @@ export function loadMealPlan(): Promise<MealPlan | null> {
   return getAppState<MealPlan>("meal_plan")
 }
 
-export function saveMealPlan(plan: MealPlan): Promise<void> {
-  return setAppState("meal_plan", plan)
+export async function saveMealPlan(plan: MealPlan): Promise<void> {
+  await setAppState("meal_plan", plan)
+  notifySessionChanged()
+}
+
+export function loadUserProfile(): Promise<UserProfile | null> {
+  return getAppState<UserProfile>("user_profile")
+}
+
+export async function saveUserProfile(profile: UserProfile): Promise<void> {
+  await setAppState("user_profile", profile)
+  notifySessionChanged()
 }
 
 export function loadAdaptation(): Promise<MenuAdaptation | null> {
   return getAppState<MenuAdaptation>("menu_adaptation")
 }
 
-export function saveAdaptation(adaptation: MenuAdaptation): Promise<void> {
-  return setAppState("menu_adaptation", adaptation)
+export async function saveAdaptation(adaptation: MenuAdaptation): Promise<void> {
+  await setAppState("menu_adaptation", adaptation)
+  notifySessionChanged()
 }
 
 export function loadCookingPlan(): Promise<CookingPlan | null> {
   return getAppState<CookingPlan>("cooking_plan")
 }
 
-export function saveCookingPlan(plan: CookingPlan): Promise<void> {
-  return setAppState("cooking_plan", plan)
+export async function saveCookingPlan(plan: CookingPlan): Promise<void> {
+  await setAppState("cooking_plan", plan)
+  notifySessionChanged()
+}
+
+export async function resetActiveSession(): Promise<void> {
+  if (!isIndexedDbSupported()) return
+  const db = await openDatabase()
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction([STORE_INVENTORY, STORE_APP_STATE], "readwrite")
+    tx.objectStore(STORE_INVENTORY).clear()
+    const appStore = tx.objectStore(STORE_APP_STATE)
+    appStore.delete("meal_plan")
+    appStore.delete("menu_adaptation")
+    appStore.delete("cooking_plan")
+    tx.oncomplete = () => resolve()
+    tx.onerror = () => reject(tx.error ?? new Error("Failed to reset active session."))
+  })
+  notifySessionChanged()
 }
 
 export function loadTelemetry(): Promise<TelemetryStats | null> {

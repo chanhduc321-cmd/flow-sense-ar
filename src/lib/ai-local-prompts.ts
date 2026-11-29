@@ -1,9 +1,10 @@
 import { normalizeCanonicalName, type IngredientMemory } from "@/lib/inventory/inventory-store"
-import type {
-  CookingPlan,
-  MealPlan,
-  MenuAdaptation,
-  PlanGenerationInput,
+import {
+  generateReadablePlanId,
+  type CookingPlan,
+  type MealPlan,
+  type MenuAdaptation,
+  type PlanGenerationInput,
 } from "@/lib/types/meal-workflow"
 
 export function buildBasicLocalPlanPrompt(input: PlanGenerationInput): string {
@@ -117,7 +118,7 @@ export function parseBasicLocalPlanFallback(
         }))
 
   return {
-    id: `plan-local-${Date.now()}`,
+    id: generateReadablePlanId(),
     createdAt: Date.now(),
     servings: input.servings,
     budget: input.budget?.trim() || undefined,
@@ -193,6 +194,7 @@ export function parseBasicLocalCookFallback(
 
   return {
     id: `cook-local-${Date.now()}`,
+    planId: plan.id,
     createdAt: Date.now(),
     servings: plan.servings,
     finalMenu,

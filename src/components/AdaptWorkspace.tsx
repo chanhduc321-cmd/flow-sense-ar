@@ -76,7 +76,12 @@ export function AdaptWorkspace() {
           setIsSamplePlan(false)
         }
         setInventory(savedInventory)
-        if (savedAdaptation) setAdaptation(savedAdaptation)
+        if (
+          savedAdaptation &&
+          (!savedPlan || !savedAdaptation.planId || savedAdaptation.planId === savedPlan.id)
+        ) {
+          setAdaptation(savedAdaptation)
+        }
         setNanoStatus(availability)
       })
       .catch(() => {
@@ -204,7 +209,7 @@ export function AdaptWorkspace() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#171e19] p-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#254036] bg-[#101d17] p-4">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-sm font-medium text-zinc-100">
@@ -288,7 +293,7 @@ export function AdaptWorkspace() {
       )}
 
       <div className="grid gap-4 md:grid-cols-2">
-        <section className="rounded-xl border border-white/10 bg-[#171e19] p-4">
+        <section className="rounded-2xl border border-[#254036] bg-[#101d17] p-5">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-zinc-100">
               Original Meal Plan {isSamplePlan ? "(Sample for M3)" : ""}
@@ -309,7 +314,7 @@ export function AdaptWorkspace() {
           </p>
         </section>
 
-        <section className="rounded-xl border border-white/10 bg-[#171e19] p-4">
+        <section className="rounded-2xl border border-[#254036] bg-[#101d17] p-5">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-zinc-100">
               Confirmed Inventory ({confirmedInventory.length})

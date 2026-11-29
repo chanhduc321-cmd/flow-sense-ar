@@ -70,8 +70,18 @@ export function CookWorkspace() {
           setIsSamplePlan(false)
         }
         setInventory(savedInventory)
-        if (savedAdaptation) setAdaptation(savedAdaptation)
-        if (savedCookingPlan) setCookingPlan(savedCookingPlan)
+        if (
+          savedAdaptation &&
+          (!savedPlan || !savedAdaptation.planId || savedAdaptation.planId === savedPlan.id)
+        ) {
+          setAdaptation(savedAdaptation)
+        }
+        if (
+          savedCookingPlan &&
+          (!savedPlan || !savedCookingPlan.planId || savedCookingPlan.planId === savedPlan.id)
+        ) {
+          setCookingPlan(savedCookingPlan)
+        }
         setNanoStatus(availability)
       })
       .catch(() => {
@@ -157,7 +167,7 @@ export function CookWorkspace() {
     <section aria-label="Final Cooking Plan">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">
+          <h1 className="text-3xl font-extrabold tracking-tight text-[#fff3dc] sm:text-4xl">
             Cook · Final Cooking Plan
           </h1>
           <p className="mt-1 text-sm text-zinc-400">

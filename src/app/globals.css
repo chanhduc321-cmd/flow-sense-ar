@@ -2,17 +2,60 @@
 
 :root {
   color-scheme: dark;
-  background: #111713;
-  color: #f0f6f1;
+  --bg: #0b1310;
+  --surface: #101d17;
+  --surface-deep: #0c1712;
+  --line: #254036;
+  --muted: #a1b6ab;
+  --mint: #78f5b8;
+  --mint-dark: #092818;
+  --cream: #fff3dc;
+  background: var(--bg);
+  color: #effaf5;
 }
 
 body {
   min-height: 100dvh;
-  font-family: system-ui, sans-serif;
+  background: var(--bg);
+  color: #effaf5;
+  overflow-x: hidden;
+}
+
+.glass-hud {
+  background: rgba(16, 28, 22, 0.88);
+  border: 1px solid rgba(113, 142, 125, 0.48);
+  box-shadow:
+    0 8px 28px rgba(0, 0, 0, 0.42),
+    inset 0 1px rgba(213, 251, 230, 0.12);
+}
+
+@supports (backdrop-filter: blur(10px)) {
+  .glass-hud {
+    background: rgba(16, 29, 23, 0.78);
+    backdrop-filter: blur(10px);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }
 
 a:focus-visible,
 button:focus-visible {
-  outline: 2px solid #85ebb7;
-  outline-offset: 4px;
+  outline: 2px solid var(--mint);
+  outline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Keep the shutter and settings in the same viewport on the scanner route. */
+main:has(> [data-camera-workspace]) {
+  padding-block: 0.75rem;
 }

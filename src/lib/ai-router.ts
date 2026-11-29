@@ -23,20 +23,21 @@ import {
   type IngredientMemory,
 } from "@/lib/inventory/inventory-store"
 import { loadTelemetry, saveTelemetry } from "@/lib/storage/indexed-db"
-import type {
-  AdaptationSubstitution,
-  AdditionalIngredient,
-  CookingPlan,
-  CookingPlanDish,
-  CookingTaskDependency,
-  CookingTimelineStep,
-  InferenceSourceLabel,
-  MealPlan,
-  MealPlanDish,
-  MealPlanIngredient,
-  MenuAdaptation,
-  PlanGenerationInput,
-  TelemetryStats,
+import {
+  generateReadablePlanId,
+  type AdaptationSubstitution,
+  type AdditionalIngredient,
+  type CookingPlan,
+  type CookingPlanDish,
+  type CookingTaskDependency,
+  type CookingTimelineStep,
+  type InferenceSourceLabel,
+  type MealPlan,
+  type MealPlanDish,
+  type MealPlanIngredient,
+  type MenuAdaptation,
+  type PlanGenerationInput,
+  type TelemetryStats,
 } from "@/lib/types/meal-workflow"
 
 export const ROUTING_EVENT = "flowsense:routing"
@@ -78,8 +79,8 @@ const DEFAULT_TELEMETRY: TelemetryStats = {
   lastLatencyMs: null,
 }
 
-const DEFAULT_CLOUD_TIMEOUT_MS = 90_000
-const DEFAULT_NANO_TIMEOUT_MS = 45_000
+const DEFAULT_CLOUD_TIMEOUT_MS = 120_000
+const DEFAULT_NANO_TIMEOUT_MS = 120_000
 
 function createRequestSignal(
   externalSignal: AbortSignal | undefined,
@@ -304,6 +305,7 @@ function buildSimulatedAdaptation(
 ): MenuAdaptation {
   const haveNames = confirmedInventory.map((item) => item.displayName)
   return {
+    planId: plan.id,
     createdAt: Date.now(),
     suggestedDishes: [
       haveNames.length > 0
@@ -431,8 +433,8 @@ export async function adaptMenuLocally(
       if (reqSignal.didTimeout()) {
         throw new Error(
           needsCloudCapability
-            ? "Hybrid adaptation timed out after 90s. Please try again."
-            : "On-device Nano adaptation timed out after 45s. Check chrome://on-device-internals or switch to Auto Hybrid.",
+            ? "Hybrid adaptation timed out after 120s. Please try again."
+            : "On-device Nano adaptation timed out after 120s. Check chrome://on-device-internals or switch to Auto Hybrid.",
         )
       }
       throw err
@@ -467,7 +469,10 @@ export async function adaptMenuLocally(
       })
     }
 
-    const adaptation = parseAdaptationJson(rawText, missing)
+    const adaptation: MenuAdaptation = {
+      ...parseAdaptationJson(rawText, missing),
+      planId: plan.id,
+    }
 
     adaptationCache.set(cacheKey, {
       adaptation,
@@ -612,7 +617,7 @@ function parseInitialPlanJson(rawText: string, input: PlanGenerationInput): Meal
         )
 
   return {
-    id: `plan-${Date.now()}`,
+    id: generateReadablePlanId(),
     createdAt: Date.now(),
     servings: input.servings,
     budget: input.budget?.trim() || undefined,
@@ -731,8 +736,8 @@ export async function generateInitialPlan(
       if (reqSignal.didTimeout()) {
         throw new Error(
           useLocalBasic
-            ? "Local Nano meal plan timed out after 45s. Please retry or enrich with Cloud."
-            : "Cloud meal plan request timed out after 90s. Please try again.",
+            ? "Local Nano meal plan timed out after 120s. Please retry or enrich with Cloud."
+            : "Cloud meal plan request timed out after 120s. Please try again.",
         )
       }
       throw err
@@ -1033,8 +1038,8 @@ export async function generateFinalCookingPlan(
       if (reqSignal.didTimeout()) {
         throw new Error(
           useLocalBasic
-            ? "Local Nano cooking draft timed out after 45s. Please retry or enrich with Cloud."
-            : "Cloud cooking plan request timed out after 90s. Please try again.",
+            ? "Local Nano cooking draft timed out after 120s. Please retry or enrich with Cloud."
+            : "Cloud cooking plan request timed out after 120s. Please try again.",
         )
       }
       throw err
@@ -1061,9 +1066,9 @@ export async function generateFinalCookingPlan(
       })
     }
 
-    const cookingPlan = useLocalBasic
+    const cookingPlan: CookingPlan = useLocalBasic
       ? parseBasicLocalCookFallback(rawText, plan)
-      : parseCookingPlanJson(rawText, plan.servings)
+      : { ...parseCookingPlanJson(rawText, plan.servings), planId: plan.id }
 
     cookingPlanCache.set(cacheKey, {
       cookingPlan,

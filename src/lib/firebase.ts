@@ -71,7 +71,9 @@ export function ensureAppCheckInitialized(): AppCheck | null {
   const siteKey = process.env.NEXT_PUBLIC_FIREBASE_RECAPTCHA_V3_SITE_KEY?.trim() ?? ""
   if (!siteKey) return null
 
-  if (process.env.NODE_ENV === "development") {
+  const isLocalhost =
+    window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1"
+  if (process.env.NODE_ENV === "development" || isLocalhost) {
     const customDebugToken = process.env.NEXT_PUBLIC_FIREBASE_APPCHECK_DEBUG_TOKEN?.trim()
     ;(self as unknown as Record<string, unknown>).FIREBASE_APPCHECK_DEBUG_TOKEN =
       customDebugToken || true

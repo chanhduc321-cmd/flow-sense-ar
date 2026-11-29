@@ -1,3 +1,18 @@
+export type UserProfile = {
+  displayName: string
+  defaultServings: number
+  dietaryPreferences: string
+  defaultBudget: string
+  updatedAt: number
+}
+
+export function generateReadablePlanId(now = new Date()): string {
+  const mm = String(now.getMonth() + 1).padStart(2, "0")
+  const dd = String(now.getDate()).padStart(2, "0")
+  const suffix = Math.random().toString(36).slice(2, 6).toUpperCase()
+  return `FS-${mm}${dd}-${suffix}`
+}
+
 export type MealPlanIngredient = {
   canonicalName: string
   displayName: string
@@ -30,6 +45,7 @@ export type AdaptationSubstitution = {
 }
 
 export type MenuAdaptation = {
+  planId?: string
   createdAt: number
   suggestedDishes: string[]
   alternativeMenus: string[]
@@ -75,6 +91,7 @@ export type CookingTimelineStep = {
 
 export type CookingPlan = {
   id: string
+  planId?: string
   createdAt: number
   servings: number
   finalMenu: CookingPlanDish[]

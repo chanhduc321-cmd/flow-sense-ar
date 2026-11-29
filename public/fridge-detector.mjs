@@ -39,7 +39,7 @@ async function detect(bitmap) {
     const data = output.data
     const candidates = []
     for (let i = 0; i < count; i++) {
-      let confidence = 0.35, index = -1
+      let confidence = 0.62, index = -1
       for (let c = 0; c < 30; c++) {
         const score = data[(4 + c) * count + i]
         if (score >= confidence) { confidence = score; index = c }

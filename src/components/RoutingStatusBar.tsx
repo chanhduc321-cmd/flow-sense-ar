@@ -72,7 +72,7 @@ export function RoutingStatusBar({
 
   return (
     <div className="space-y-2.5">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#171e19] px-4 py-3 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#254036] bg-[#101d17] px-4 py-3 text-xs">
         <div className="flex flex-wrap items-center gap-2">
           <span
             className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-semibold ${badgeTone}`}

@@ -1,6 +1,7 @@
 "use client"
 
 import { useEffect, useState, useSyncExternalStore } from "react"
+import { usePathname } from "next/navigation"
 import { Activity, ChevronDown, ChevronUp, Cpu, Cloud, HardDrive, Wifi, WifiOff } from "lucide-react"
 import { ROUTING_EVENT, type RoutingEventDetail } from "@/lib/ai-router"
 import { checkNanoAvailability, type NanoAvailability } from "@/lib/firebase"
@@ -36,7 +37,12 @@ const EMPTY_STATS: TelemetryStats = {
   lastLatencyMs: null,
 }
 
-export function InferenceMonitor() {
+export function FloatingInferenceMonitor() {
+  const pathname = usePathname()
+  return pathname === "/scan" ? null : <InferenceMonitor />
+}
+
+export function InferenceMonitor({ embedded = false }: { embedded?: boolean }) {
   const [expanded, setExpanded] = useState(false)
   const [stats, setStats] = useState<TelemetryStats>(EMPTY_STATS)
   const [nanoAvailability, setNanoAvailability] = useState<NanoAvailability>("unsupported")
@@ -111,7 +117,7 @@ export function InferenceMonitor() {
   return (
     <aside
       aria-label="Hybrid AI Inference Monitor"
-      className="fixed right-4 bottom-4 z-40 w-[calc(100vw-2rem)] max-w-sm rounded-xl border border-white/15 bg-[#0f1511]/95 shadow-2xl backdrop-blur"
+      className={`glass-hud rounded-2xl ${embedded ? "mt-4 w-full" : "fixed right-3 bottom-3 z-40 w-[calc(100vw-1.5rem)] max-w-sm sm:right-4 sm:bottom-4"}`}
     >
       <button
         type="button"

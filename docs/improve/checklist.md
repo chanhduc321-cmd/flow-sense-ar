@@ -12,7 +12,7 @@
 | M1 chạy thật Desktop Chrome | M1→M5 all checked | ✅ Vượt kỳ vọng |
 | Nano offline verify | Đã verify thật (T1) | ✅ Done |
 | End-to-end dry run | Đã manual test full flow (T2) | ✅ Done |
-| Focus Scan (Gemini Flash) | Chưa implement (cắt/để sau cùng) | ⏸️ Defer |
+| Focus Scan (Gemini Flash) | Đã implement Freeze Frame + Gemini `box2d` + Auto-Tip (T11, T12) | ✅ Done |
 | Context Evaluator (dynamic routing) | Đã implement 3 tầng + Score 0–100 (T7) | ✅ Done |
 | Inference monitor với số thật | Đã implement + đồng bộ routing decision (T8) | ✅ Done |
 | PREFER_ON_DEVICE mode | Đã chuẩn hóa SDK dynamic fallback thật (T6) | ✅ Done |
@@ -45,16 +45,18 @@
 
 ## 🟡 MEDIUM — Chỉ làm nếu còn dư thời gian
 
-- [ ] **T11** — Focus Scan: user tap item trên HUD → Gemini Flash Vision 1 frame → tên + qty → Confirm card
-- [ ] **T12** — Focus Scan offline: disable button + tooltip rõ khi mất mạng, dùng `ONLY_IN_CLOUD`
+- [x] **T11** — Focus Scan: Freeze Frame + `gemini-3.5-flash-lite` Vision (`box2d` + tên + qty) + Auto-Tip sau 4s không detect được → Confirm 1 chạm
+- [x] **T12** — Focus Scan offline: tự disable nút + tooltip rõ khi mất mạng, dùng `ONLY_IN_CLOUD` (giữ YOLO11n + Lite2 chạy offline)
 
 ---
 
 ## 🟢 NICE — Nếu còn thời gian
 
-- [ ] **T13** — Checklist "Còn thiếu" realtime trên HUD: gạch tên khi detect được, progress bar X/N
-- [ ] **T14** — Test responsive mobile + fix canvas overlay nếu lệch tỉ lệ
-- [ ] **T15** — Devpost description: nêu rõ hybrid inference, offline, Firebase stack + backbone pitch (`Plan → Sense → Adapt → Execute → QC`)
+- [x] **T13** — Checklist "Còn thiếu" realtime trên HUD: gạch tên khi detect/confirm, progress bar `X/N` (`ScannerHudChrome.tsx`)
+- [x] **T14** — Responsive mobile (`360px+`): mobile menu header, camera height linh hoạt (`min-h-[340px]`), jump-bar cuộn xuống `InventoryTray`, checklist thu gọn mặc định trên mobile
+- [x] **T15** — Devpost description: đã soạn sẵn tại `docs/improve/devpost.md` (hybrid inference, offline, Firebase stack + backbone pitch `Plan → Sense → Adapt → Execute → QC`)
+- [x] **T16** — Ráp UI/UX mới (Smoked Forest Glass & Mint từ `demo/`) cho toàn bộ app FlowSense AR
+- [x] **T17** — User Profile (Onboard) & Persistent Plan ID: lưu profile người dùng cục bộ, tự pre-fill `/plan`, hiện Active Plan ID + nút Resume phiên đang dở khi quay lại app
 
 ---
 
