@@ -11,6 +11,11 @@ import {
   parseBasicLocalCookFallback,
   parseBasicLocalPlanFallback,
 } from "@/lib/ai-local-prompts"
+import {
+  assertCloudRateLimit,
+  recordCloudRequest,
+  tripCloudCircuitBreakerIfRateLimited,
+} from "@/lib/ai-rate-limiter"
 import type { RoutingDecision } from "@/lib/context-evaluator"
 import { getCloudModelName, getFirebaseAI } from "@/lib/firebase"
 import {
@@ -112,6 +117,10 @@ function createRequestSignal(
 
 const adaptationCache = new Map<string, Omit<AdaptMenuResult, "fromCache" | "latencyMs">>()
 const inFlightAdaptations = new Map<string, Promise<AdaptMenuResult>>()
+const planCache = new Map<string, Omit<GeneratePlanResult, "latencyMs">>()
+const inFlightPlans = new Map<string, Promise<GeneratePlanResult>>()
+const cookingPlanCache = new Map<string, Omit<GenerateCookingPlanResult, "latencyMs">>()
+const inFlightCookingPlans = new Map<string, Promise<GenerateCookingPlanResult>>()
 
 export function getConfirmedInventory(
   inventory: readonly IngredientMemory[],
@@ -380,6 +389,14 @@ export async function adaptMenuLocally(
 
   const runPromise = (async (): Promise<AdaptMenuResult> => {
     const started = performance.now()
+    const mayTargetCloud =
+      effectiveMode === InferenceMode.ONLY_IN_CLOUD ||
+      effectiveMode === InferenceMode.PREFER_IN_CLOUD
+    if (mayTargetCloud) {
+      assertCloudRateLimit()
+      recordCloudRequest()
+    }
+
     const ai = getFirebaseAI({ requireAppCheck: needsCloudCapability })
     const cloudModel = getCloudModelName()
     const model = getGenerativeModel(ai, {
@@ -410,6 +427,7 @@ export async function adaptMenuLocally(
         signal: reqSignal.signal,
       })
     } catch (err) {
+      tripCloudCircuitBreakerIfRateLimited(err)
       if (reqSignal.didTimeout()) {
         throw new Error(
           needsCloudCapability
@@ -432,6 +450,9 @@ export async function adaptMenuLocally(
       result.response.inferenceSource === InferenceSource.IN_CLOUD
         ? "in_cloud"
         : "on_device"
+    if (!mayTargetCloud && actualSource === "in_cloud") {
+      recordCloudRequest()
+    }
     const didFallback =
       effectiveMode === InferenceMode.PREFER_ON_DEVICE && actualSource === "in_cloud"
 
@@ -616,107 +637,162 @@ export async function generateInitialPlan(
   input: PlanGenerationInput,
   options: { signal?: AbortSignal; decision?: RoutingDecision } = {},
 ): Promise<GeneratePlanResult> {
-  const started = performance.now()
   const effectiveMode = options.decision?.mode ?? InferenceMode.ONLY_IN_CLOUD
   const useLocalBasic = effectiveMode === InferenceMode.ONLY_ON_DEVICE
-  const ai = getFirebaseAI({ requireAppCheck: !useLocalBasic })
-  const cloudModel = getCloudModelName()
-  const model = getGenerativeModel(ai, {
-    mode: effectiveMode,
-    ...(useLocalBasic
-      ? {}
-      : {
-          inCloudParams: {
-            model: cloudModel,
-            generationConfig: buildCloudJsonGenerationConfig(cloudModel),
-          },
-        }),
+  const cacheKey = JSON.stringify({
+    servings: input.servings,
+    budget: input.budget?.trim() ?? "",
+    prepTimeMinutes: input.prepTimeMinutes ?? null,
+    preferences: input.preferences?.trim() ?? "",
+    effectiveMode,
   })
 
-  const prompt = useLocalBasic
-    ? buildBasicLocalPlanPrompt(input)
-    : [
-        "You are a culinary planner. Create a practical home-cooked meal plan for the user.",
-        "Return ONLY valid JSON matching this exact schema without markdown fences:",
-        "{",
-        '  "menu": [{ "name": "string", "description": "short recipe summary", "ingredients": ["string"] }],',
-        '  "requiredIngredients": [{ "canonicalName": "lowercase singular", "displayName": "string", "quantity": 1, "unit": "pcs|g|kg|cup|bunch|pack" }],',
-        '  "shoppingChecklist": ["string"]',
-        "}",
-        "Requirements:",
-        JSON.stringify({
-          servings: input.servings,
-          budget: input.budget?.trim() || "Flexible",
-          prepTimeMinutes: input.prepTimeMinutes ?? "Flexible",
-          preferences: input.preferences?.trim() || "Balanced everyday meal",
-        }),
-      ].join("\n")
-
-  if (process.env.NODE_ENV === "development") {
-    console.info("[FlowSense AI · generateInitialPlan] Sending prompt", {
-      mode: effectiveMode,
-      model: useLocalBasic ? "gemini-nano" : cloudModel,
-      prompt,
-    })
-  }
-
-  const reqSignal = createRequestSignal(
-    options.signal,
-    useLocalBasic ? DEFAULT_NANO_TIMEOUT_MS : DEFAULT_CLOUD_TIMEOUT_MS,
-  )
-  let result
-  try {
-    result = await model.generateContent(prompt, { signal: reqSignal.signal })
-  } catch (err) {
-    if (reqSignal.didTimeout()) {
-      throw new Error(
-        useLocalBasic
-          ? "Local Nano meal plan timed out after 45s. Please retry or enrich with Cloud."
-          : "Cloud meal plan request timed out after 90s. Please try again.",
-      )
+  const cached = planCache.get(cacheKey)
+  if (cached) {
+    if (cached.inferenceSource !== "simulated") {
+      await recordRealTelemetry(cached.inferenceSource, 0, true)
     }
-    throw err
-  } finally {
-    reqSignal.cleanup()
-  }
-  if (options.signal?.aborted) {
-    throw new DOMException("Aborted meal plan generation", "AbortError")
+    if (options.decision) {
+      emitRoutingEvent({
+        decision: options.decision,
+        actualSource: cached.inferenceSource,
+        didFallback: false,
+      })
+    }
+    return {
+      ...cached,
+      decision: options.decision ?? cached.decision,
+      latencyMs: 0,
+    }
   }
 
-  const rawText = result.response.text()
-  const latencyMs = Math.round(performance.now() - started)
-  const actualSource: InferenceSourceLabel =
-    useLocalBasic || result.response.inferenceSource === InferenceSource.ON_DEVICE
-      ? "on_device"
-      : "in_cloud"
+  const existingInFlight = inFlightPlans.get(cacheKey)
+  if (existingInFlight) {
+    return existingInFlight
+  }
 
-  if (process.env.NODE_ENV === "development") {
-    console.info("[FlowSense AI · generateInitialPlan] Response received", {
+  const runPromise = (async (): Promise<GeneratePlanResult> => {
+    const started = performance.now()
+    if (!useLocalBasic) {
+      assertCloudRateLimit()
+      recordCloudRequest()
+    }
+
+    const ai = getFirebaseAI({ requireAppCheck: !useLocalBasic })
+    const cloudModel = getCloudModelName()
+    const model = getGenerativeModel(ai, {
+      mode: effectiveMode,
+      ...(useLocalBasic
+        ? {}
+        : {
+            inCloudParams: {
+              model: cloudModel,
+              generationConfig: buildCloudJsonGenerationConfig(cloudModel),
+            },
+          }),
+    })
+
+    const prompt = useLocalBasic
+      ? buildBasicLocalPlanPrompt(input)
+      : [
+          "You are a culinary planner. Create a practical home-cooked meal plan for the user.",
+          "Return ONLY valid JSON matching this exact schema without markdown fences:",
+          "{",
+          '  "menu": [{ "name": "string", "description": "short recipe summary", "ingredients": ["string"] }],',
+          '  "requiredIngredients": [{ "canonicalName": "lowercase singular", "displayName": "string", "quantity": 1, "unit": "pcs|g|kg|cup|bunch|pack" }],',
+          '  "shoppingChecklist": ["string"]',
+          "}",
+          "Requirements:",
+          JSON.stringify({
+            servings: input.servings,
+            budget: input.budget?.trim() || "Flexible",
+            prepTimeMinutes: input.prepTimeMinutes ?? "Flexible",
+            preferences: input.preferences?.trim() || "Balanced everyday meal",
+          }),
+        ].join("\n")
+
+    if (process.env.NODE_ENV === "development") {
+      console.info("[FlowSense AI · generateInitialPlan] Sending prompt", {
+        mode: effectiveMode,
+        model: useLocalBasic ? "gemini-nano" : cloudModel,
+        prompt,
+      })
+    }
+
+    const reqSignal = createRequestSignal(
+      options.signal,
+      useLocalBasic ? DEFAULT_NANO_TIMEOUT_MS : DEFAULT_CLOUD_TIMEOUT_MS,
+    )
+    let result
+    try {
+      result = await model.generateContent(prompt, { signal: reqSignal.signal })
+    } catch (err) {
+      tripCloudCircuitBreakerIfRateLimited(err)
+      if (reqSignal.didTimeout()) {
+        throw new Error(
+          useLocalBasic
+            ? "Local Nano meal plan timed out after 45s. Please retry or enrich with Cloud."
+            : "Cloud meal plan request timed out after 90s. Please try again.",
+        )
+      }
+      throw err
+    } finally {
+      reqSignal.cleanup()
+    }
+    if (options.signal?.aborted) {
+      throw new DOMException("Aborted meal plan generation", "AbortError")
+    }
+
+    const rawText = result.response.text()
+    const latencyMs = Math.round(performance.now() - started)
+    const actualSource: InferenceSourceLabel =
+      useLocalBasic || result.response.inferenceSource === InferenceSource.ON_DEVICE
+        ? "on_device"
+        : "in_cloud"
+
+    if (process.env.NODE_ENV === "development") {
+      console.info("[FlowSense AI · generateInitialPlan] Response received", {
+        inferenceSource: actualSource,
+        latencyMs,
+        usageMetadata: result.response.usageMetadata,
+        rawText,
+      })
+    }
+
+    const plan = useLocalBasic
+      ? parseBasicLocalPlanFallback(rawText, input)
+      : parseInitialPlanJson(rawText, input)
+
+    planCache.set(cacheKey, {
+      plan,
       inferenceSource: actualSource,
-      latencyMs,
-      usageMetadata: result.response.usageMetadata,
-      rawText,
-    })
-  }
-
-  const plan = useLocalBasic
-    ? parseBasicLocalPlanFallback(rawText, input)
-    : parseInitialPlanJson(rawText, input)
-  await recordRealTelemetry(actualSource, latencyMs, false)
-  if (options.decision) {
-    emitRoutingEvent({
+      isBasicLocalDraft: actualSource === "on_device",
       decision: options.decision,
-      actualSource,
-      didFallback: false,
     })
-  }
 
-  return {
-    plan,
-    inferenceSource: actualSource,
-    isBasicLocalDraft: actualSource === "on_device",
-    decision: options.decision,
-    latencyMs,
+    await recordRealTelemetry(actualSource, latencyMs, false)
+    if (options.decision) {
+      emitRoutingEvent({
+        decision: options.decision,
+        actualSource,
+        didFallback: false,
+      })
+    }
+
+    return {
+      plan,
+      inferenceSource: actualSource,
+      isBasicLocalDraft: actualSource === "on_device",
+      decision: options.decision,
+      latencyMs,
+    }
+  })()
+
+  inFlightPlans.set(cacheKey, runPromise)
+  try {
+    return await runPromise
+  } finally {
+    inFlightPlans.delete(cacheKey)
   }
 }
 
@@ -833,130 +909,191 @@ export async function generateFinalCookingPlan(
   adaptation: MenuAdaptation | null,
   options: { signal?: AbortSignal; decision?: RoutingDecision } = {},
 ): Promise<GenerateCookingPlanResult> {
-  const started = performance.now()
   const confirmed = getConfirmedInventory(inventory)
   const effectiveMode = options.decision?.mode ?? InferenceMode.ONLY_IN_CLOUD
   const useLocalBasic = effectiveMode === InferenceMode.ONLY_ON_DEVICE
-  const ai = getFirebaseAI({ requireAppCheck: !useLocalBasic })
-  const cloudModel = getCloudModelName()
-  const model = getGenerativeModel(ai, {
-    mode: effectiveMode,
-    ...(useLocalBasic
-      ? {}
-      : {
-          inCloudParams: {
-            model: cloudModel,
-            generationConfig: buildCloudJsonGenerationConfig(cloudModel),
-          },
-        }),
+
+  const cacheKey = JSON.stringify({
+    planId: plan.id,
+    items: [...confirmed]
+      .map((item) => ({
+        id: normalizeCanonicalName(item.canonicalName),
+        qty: item.confirmedQuantity ?? item.estimatedCount ?? 1,
+        unit: item.unit ?? "pcs",
+      }))
+      .sort((a, b) => a.id.localeCompare(b.id)),
+    acceptedAdaptation: adaptation?.accepted ? adaptation.explanation : null,
+    effectiveMode,
   })
 
-  const context = {
-    originalPlan: {
-      servings: plan.servings,
-      prepTimeMinutes: plan.prepTimeMinutes ?? null,
-      preferences: plan.preferences ?? null,
-      menu: plan.menu.map((d) => d.name),
-      requiredIngredients: plan.requiredIngredients.map(
-        (i) => `${i.displayName} (${i.quantity} ${i.unit})`,
-      ),
-    },
-    confirmedInventory: confirmed.map(
-      (i) => `${i.displayName} (${i.confirmedQuantity ?? i.estimatedCount ?? 1} ${i.unit ?? "pcs"})`,
-    ),
-    acceptedAdaptation: adaptation?.accepted
-      ? {
-          suggestedDishes: adaptation.suggestedDishes,
-          alternativeMenus: adaptation.alternativeMenus,
-          substitutions: adaptation.substitutions,
-          missingIngredients: adaptation.missingIngredients,
-          explanation: adaptation.explanation,
-        }
-      : null,
-  }
-
-  const prompt = useLocalBasic
-    ? buildBasicLocalCookPrompt(plan, confirmed, adaptation)
-    : [
-        "You are a culinary coordinator creating a final cooking execution plan using the user's confirmed ingredients and accepted menu adaptation.",
-        "Return ONLY valid JSON matching this exact schema without markdown fences:",
-        "{",
-        '  "servings": 2,',
-        '  "finalMenu": [{ "name": "string", "description": "string", "servings": 2, "instructions": ["step 1", "step 2"] }],',
-        '  "additionalIngredients": [{ "name": "string", "quantity": 1, "unit": "pcs", "reason": "string" }],',
-        '  "taskDependencies": [{ "task": "string", "dependsOn": ["prior task"], "durationMinutes": 5 }],',
-        '  "timeline": [{ "step": 1, "timeRange": "00:00 - 05:00", "action": "string", "dish": "string" }],',
-        '  "totalEstimatedMinutes": 30,',
-        '  "notes": "short practical tip"',
-        "}",
-        "Context:",
-        JSON.stringify(context),
-      ].join("\n")
-
-  if (process.env.NODE_ENV === "development") {
-    console.info("[FlowSense AI · generateFinalCookingPlan] Sending prompt", {
-      mode: effectiveMode,
-      model: useLocalBasic ? "gemini-nano" : cloudModel,
-      prompt,
-    })
-  }
-
-  const reqSignal = createRequestSignal(
-    options.signal,
-    useLocalBasic ? DEFAULT_NANO_TIMEOUT_MS : DEFAULT_CLOUD_TIMEOUT_MS,
-  )
-  let result
-  try {
-    result = await model.generateContent(prompt, { signal: reqSignal.signal })
-  } catch (err) {
-    if (reqSignal.didTimeout()) {
-      throw new Error(
-        useLocalBasic
-          ? "Local Nano cooking draft timed out after 45s. Please retry or enrich with Cloud."
-          : "Cloud cooking plan request timed out after 90s. Please try again.",
-      )
+  const cached = cookingPlanCache.get(cacheKey)
+  if (cached) {
+    if (cached.inferenceSource !== "simulated") {
+      await recordRealTelemetry(cached.inferenceSource, 0, true)
     }
-    throw err
-  } finally {
-    reqSignal.cleanup()
-  }
-  if (options.signal?.aborted) {
-    throw new DOMException("Aborted cooking plan generation", "AbortError")
+    if (options.decision) {
+      emitRoutingEvent({
+        decision: options.decision,
+        actualSource: cached.inferenceSource,
+        didFallback: false,
+      })
+    }
+    return {
+      ...cached,
+      decision: options.decision ?? cached.decision,
+      latencyMs: 0,
+    }
   }
 
-  const rawText = result.response.text()
-  const latencyMs = Math.round(performance.now() - started)
-  const actualSource: InferenceSourceLabel =
-    useLocalBasic || result.response.inferenceSource === InferenceSource.ON_DEVICE
-      ? "on_device"
-      : "in_cloud"
+  const existingInFlight = inFlightCookingPlans.get(cacheKey)
+  if (existingInFlight) {
+    return existingInFlight
+  }
 
-  if (process.env.NODE_ENV === "development") {
-    console.info("[FlowSense AI · generateFinalCookingPlan] Response received", {
+  const runPromise = (async (): Promise<GenerateCookingPlanResult> => {
+    const started = performance.now()
+    if (!useLocalBasic) {
+      assertCloudRateLimit()
+      recordCloudRequest()
+    }
+
+    const ai = getFirebaseAI({ requireAppCheck: !useLocalBasic })
+    const cloudModel = getCloudModelName()
+    const model = getGenerativeModel(ai, {
+      mode: effectiveMode,
+      ...(useLocalBasic
+        ? {}
+        : {
+            inCloudParams: {
+              model: cloudModel,
+              generationConfig: buildCloudJsonGenerationConfig(cloudModel),
+            },
+          }),
+    })
+
+    const context = {
+      originalPlan: {
+        servings: plan.servings,
+        prepTimeMinutes: plan.prepTimeMinutes ?? null,
+        preferences: plan.preferences ?? null,
+        menu: plan.menu.map((d) => d.name),
+        requiredIngredients: plan.requiredIngredients.map(
+          (i) => `${i.displayName} (${i.quantity} ${i.unit})`,
+        ),
+      },
+      confirmedInventory: confirmed.map(
+        (i) => `${i.displayName} (${i.confirmedQuantity ?? i.estimatedCount ?? 1} ${i.unit ?? "pcs"})`,
+      ),
+      acceptedAdaptation: adaptation?.accepted
+        ? {
+            suggestedDishes: adaptation.suggestedDishes,
+            alternativeMenus: adaptation.alternativeMenus,
+            substitutions: adaptation.substitutions,
+            missingIngredients: adaptation.missingIngredients,
+            explanation: adaptation.explanation,
+          }
+        : null,
+    }
+
+    const prompt = useLocalBasic
+      ? buildBasicLocalCookPrompt(plan, confirmed, adaptation)
+      : [
+          "You are a culinary coordinator creating a final cooking execution plan using the user's confirmed ingredients and accepted menu adaptation.",
+          "Return ONLY valid JSON matching this exact schema without markdown fences:",
+          "{",
+          '  "servings": 2,',
+          '  "finalMenu": [{ "name": "string", "description": "string", "servings": 2, "instructions": ["step 1", "step 2"] }],',
+          '  "additionalIngredients": [{ "name": "string", "quantity": 1, "unit": "pcs", "reason": "string" }],',
+          '  "taskDependencies": [{ "task": "string", "dependsOn": ["prior task"], "durationMinutes": 5 }],',
+          '  "timeline": [{ "step": 1, "timeRange": "00:00 - 05:00", "action": "string", "dish": "string" }],',
+          '  "totalEstimatedMinutes": 30,',
+          '  "notes": "short practical tip"',
+          "}",
+          "Context:",
+          JSON.stringify(context),
+        ].join("\n")
+
+    if (process.env.NODE_ENV === "development") {
+      console.info("[FlowSense AI · generateFinalCookingPlan] Sending prompt", {
+        mode: effectiveMode,
+        model: useLocalBasic ? "gemini-nano" : cloudModel,
+        prompt,
+      })
+    }
+
+    const reqSignal = createRequestSignal(
+      options.signal,
+      useLocalBasic ? DEFAULT_NANO_TIMEOUT_MS : DEFAULT_CLOUD_TIMEOUT_MS,
+    )
+    let result
+    try {
+      result = await model.generateContent(prompt, { signal: reqSignal.signal })
+    } catch (err) {
+      tripCloudCircuitBreakerIfRateLimited(err)
+      if (reqSignal.didTimeout()) {
+        throw new Error(
+          useLocalBasic
+            ? "Local Nano cooking draft timed out after 45s. Please retry or enrich with Cloud."
+            : "Cloud cooking plan request timed out after 90s. Please try again.",
+        )
+      }
+      throw err
+    } finally {
+      reqSignal.cleanup()
+    }
+    if (options.signal?.aborted) {
+      throw new DOMException("Aborted cooking plan generation", "AbortError")
+    }
+
+    const rawText = result.response.text()
+    const latencyMs = Math.round(performance.now() - started)
+    const actualSource: InferenceSourceLabel =
+      useLocalBasic || result.response.inferenceSource === InferenceSource.ON_DEVICE
+        ? "on_device"
+        : "in_cloud"
+
+    if (process.env.NODE_ENV === "development") {
+      console.info("[FlowSense AI · generateFinalCookingPlan] Response received", {
+        inferenceSource: actualSource,
+        latencyMs,
+        usageMetadata: result.response.usageMetadata,
+        rawText,
+      })
+    }
+
+    const cookingPlan = useLocalBasic
+      ? parseBasicLocalCookFallback(rawText, plan)
+      : parseCookingPlanJson(rawText, plan.servings)
+
+    cookingPlanCache.set(cacheKey, {
+      cookingPlan,
       inferenceSource: actualSource,
-      latencyMs,
-      usageMetadata: result.response.usageMetadata,
-      rawText,
-    })
-  }
-
-  const cookingPlan = useLocalBasic
-    ? parseBasicLocalCookFallback(rawText, plan)
-    : parseCookingPlanJson(rawText, plan.servings)
-  await recordRealTelemetry(actualSource, latencyMs, false)
-  if (options.decision) {
-    emitRoutingEvent({
+      isBasicLocalDraft: actualSource === "on_device",
       decision: options.decision,
-      actualSource,
-      didFallback: false,
     })
-  }
 
-  return {
-    cookingPlan,
-    inferenceSource: actualSource,
-    isBasicLocalDraft: actualSource === "on_device",
-    decision: options.decision,
-    latencyMs,
+    await recordRealTelemetry(actualSource, latencyMs, false)
+    if (options.decision) {
+      emitRoutingEvent({
+        decision: options.decision,
+        actualSource,
+        didFallback: false,
+      })
+    }
+
+    return {
+      cookingPlan,
+      inferenceSource: actualSource,
+      isBasicLocalDraft: actualSource === "on_device",
+      decision: options.decision,
+      latencyMs,
+    }
+  })()
+
+  inFlightCookingPlans.set(cacheKey, runPromise)
+  try {
+    return await runPromise
+  } finally {
+    inFlightCookingPlans.delete(cacheKey)
   }
 }
