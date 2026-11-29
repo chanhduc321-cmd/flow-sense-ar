@@ -61,6 +61,62 @@ export function normalizeCanonicalName(rawName: string): string {
   return cleaned
 }
 
+const MATCH_STOP_WORDS = new Set([
+  "fresh",
+  "raw",
+  "organic",
+  "ripe",
+  "large",
+  "medium",
+  "small",
+  "red",
+  "green",
+  "yellow",
+  "white",
+  "black",
+  "whole",
+  "sliced",
+  "diced",
+  "chopped",
+  "minced",
+  "boneless",
+  "skinless",
+  "ground",
+  "dried",
+  "frozen",
+  "canned",
+  "juice",
+  "fillet",
+  "breast",
+  "thigh",
+])
+
+function extractCoreTokens(rawName: string): string[] {
+  const normalized = normalizeCanonicalName(rawName)
+  return normalized
+    .split(" ")
+    .map((word) => {
+      if (word.endsWith("ies") && word.length > 4) return `${word.slice(0, -3)}y`
+      if (word.endsWith("es") && word.length > 4) return word.slice(0, -2)
+      if (word.endsWith("s") && word.length > 3) return word.slice(0, -1)
+      return word
+    })
+    .filter((word) => word.length >= 3 && !MATCH_STOP_WORDS.has(word))
+}
+
+export function ingredientsMatch(a: string, b: string): boolean {
+  const na = normalizeCanonicalName(a)
+  const nb = normalizeCanonicalName(b)
+  if (!na || !nb) return false
+  if (na === nb) return true
+  if ((na.length >= 3 && nb.includes(na)) || (nb.length >= 3 && na.includes(nb))) {
+    return true
+  }
+  const tokensA = extractCoreTokens(na)
+  const tokensB = new Set(extractCoreTokens(nb))
+  return tokensA.some((token) => tokensB.has(token))
+}
+
 export function formatIngredientDisplayName(rawName: string): string {
   const trimmed = rawName.trim().replace(/\s+/g, " ")
   if (!trimmed) return ""

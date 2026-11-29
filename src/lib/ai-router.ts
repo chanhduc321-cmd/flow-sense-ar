@@ -19,6 +19,7 @@ import {
 import type { RoutingDecision } from "@/lib/context-evaluator"
 import { getCloudModelName, getFirebaseAI } from "@/lib/firebase"
 import {
+  ingredientsMatch,
   normalizeCanonicalName,
   type IngredientMemory,
 } from "@/lib/inventory/inventory-store"
@@ -133,19 +134,13 @@ export function computeMissingIngredients(
   plan: MealPlan,
   confirmedInventory: readonly IngredientMemory[],
 ): string[] {
-  const available = confirmedInventory.map((item) =>
-    normalizeCanonicalName(item.canonicalName),
-  )
   return plan.requiredIngredients
-    .filter((req) => {
-      const reqId = normalizeCanonicalName(req.canonicalName)
-      return !available.some(
-        (id) =>
-          id === reqId ||
-          (id.length >= 3 && reqId.includes(id)) ||
-          (reqId.length >= 3 && id.includes(reqId)),
-      )
-    })
+    .filter(
+      (req) =>
+        !confirmedInventory.some((item) =>
+          ingredientsMatch(item.canonicalName, req.canonicalName),
+        ),
+    )
     .map((req) => `${req.displayName} (${req.quantity} ${req.unit})`)
 }
 

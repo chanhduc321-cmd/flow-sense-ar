@@ -135,7 +135,7 @@ export function ScannerHudChrome({
                       )}
                       <span
                         className={`truncate font-medium ${
-                          item.confirmed && !item.isExtra ? "line-through opacity-80" : ""
+                          item.confirmed ? "line-through opacity-80" : ""
                         }`}
                       >
                         {item.displayName}

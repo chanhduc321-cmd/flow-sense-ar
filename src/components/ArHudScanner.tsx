@@ -10,6 +10,7 @@ import { isFirebaseConfigured } from "@/lib/firebase"
 import {
   collectVisionIngredient,
   confirmIngredient,
+  ingredientsMatch,
   normalizeCanonicalName,
   removeIngredient,
   upsertManualIngredient,
@@ -621,14 +622,7 @@ export function ArHudScanner() {
 
   const matchesConfirmed = useMemo(() => {
     const idList = Array.from(confirmedIds)
-    return (planCanonical: string) => {
-      if (confirmedIds.has(planCanonical)) return true
-      return idList.some(
-        (id) =>
-          (id.length >= 3 && planCanonical.includes(id)) ||
-          (planCanonical.length >= 3 && id.includes(planCanonical)),
-      )
-    }
+    return (planCanonical: string) => idList.some((id) => ingredientsMatch(id, planCanonical))
   }, [confirmedIds])
 
   const missingPlanItems = useMemo(() => {
@@ -661,15 +655,7 @@ export function ArHudScanner() {
     )
 
     const extraRows: HudListItem[] = confirmedItems
-      .filter((item) => {
-        const canonical = normalizeCanonicalName(item.canonicalName)
-        return !planCanonicals.some(
-          (p) =>
-            p === canonical ||
-            (canonical.length >= 3 && p.includes(canonical)) ||
-            (p.length >= 3 && canonical.includes(p)),
-        )
-      })
+      .filter((item) => !planCanonicals.some((p) => ingredientsMatch(p, item.canonicalName)))
       .map((item) => {
         const qty = item.confirmedQuantity ?? item.estimatedCount ?? 1
         const unit = item.unit ?? "pcs"
@@ -703,15 +689,7 @@ export function ArHudScanner() {
     }
 
     commitInventory((prev) =>
-      prev.filter((inv) => {
-        const invCanonical = normalizeCanonicalName(inv.canonicalName)
-        const target = item.canonicalName
-        const isMatch =
-          invCanonical === target ||
-          (invCanonical.length >= 3 && target.includes(invCanonical)) ||
-          (target.length >= 3 && invCanonical.includes(target))
-        return !isMatch
-      }),
+      prev.filter((inv) => !ingredientsMatch(inv.canonicalName, item.canonicalName)),
     )
   }
 
