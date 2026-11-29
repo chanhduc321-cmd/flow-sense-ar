@@ -1,10 +1,22 @@
 /node_modules/
 /.next/
 /out/
+/.vercel/
+/demo/
 /next-env.d.ts
 *.tsbuildinfo
+*.log
+
+# Environment variables
 .env*
 !.env.example
-/public/mediapipe/
 
+# Generated vision & ONNX binary assets (rebuilt via npm run setup:vision)
+/public/mediapipe/
 /public/fridge/
+
+# IDE & OS files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
