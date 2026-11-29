@@ -1,34 +1,38 @@
 # FlowSense AR
 
-FlowSense AR is a Next.js (App Router, TypeScript, Tailwind CSS) web application built for the **#BuildHybridAI 2026 Firebase Hackathon**, combining real-time local computer vision, on-device Gemini Nano reasoning, and cloud-based Gemini planning into one continuous meal preparation workflow:
+FlowSense AR is a Next.js (App Router, TypeScript, Tailwind CSS) **Context-Aware Hybrid AI Orchestration Backbone** built for the **#BuildHybridAI 2026 Firebase Hackathon**, combining real-time local computer vision, on-device Gemini Nano reasoning, and cloud-based Gemini synthesis into one closed-loop workflow:
 
-**PLAN → MARKET → ADAPT → COOK**
+**PLAN → SENSE → ADAPT → EXECUTE → QC**
+
+> **Why a Backbone (not just a Food app)?**  
+> Grocery shopping and meal prep (`/plan → /scan → /adapt → /cook`) is **Reference Vertical #1** — chosen because it is intuitive, visual, and easy to verify live offline. The underlying **Context Evaluator (`src/lib/context-evaluator.ts`)**, **Hybrid AI Router (`src/lib/ai-router.ts`)**, and **Edge Vision (`FoodDetector`)** are domain-agnostic and reusable for any offline-resilient edge workflow (retail shelf audits, field maintenance, factory defect QA, or home healthcare triage).
 
 ## Architecture
 
 ```text
-┌─────────────────────┐      IndexedDB       ┌──────────────────────┐
-│  /plan (Cloud AI)   │ ─── saveMealPlan ──▶ │   /scan (Market AR)  │
-│  ONLY_IN_CLOUD      │                      │  MediaPipe Lite0/2   │
-│  App Check Enabled  │                      │  IoU Tracker + HUD   │
-└─────────────────────┘                      └──────────────────────┘
-                                                        │
-                                                 saveInventory()
-                                                        ▼
-┌─────────────────────┐      IndexedDB       ┌──────────────────────┐
-│  /cook (Cloud AI)   │ ◀── saveAdaptation ─ │  /adapt (On-Device)  │
-│  ONLY_IN_CLOUD      │                      │  ONLY_ON_DEVICE      │
-│  Plan + Inv + Adapt │                      │  (or PREFER_ON_DEVICE│
-└─────────────────────┘                      └──────────────────────┘
+┌───────────────────────────┐    IndexedDB     ┌──────────────────────────┐
+│  /plan · PLAN             │ ── saveMealPlan ▶│  /scan · SENSE (AR CV)   │
+│  Context Evaluator (0-100)│                  │  MediaPipe Lite0/2 + IoU │
+│  Cloud or Nano Local Draft│                  │  Human-confirmed memory  │
+└───────────────────────────┘                  └──────────────────────────┘
+                                                            │
+                                                     saveInventory()
+                                                            ▼
+┌───────────────────────────┐    IndexedDB     ┌──────────────────────────┐
+│  /cook · EXECUTE + QC     │ ◀─ saveAdapt ─── │  /adapt · ADAPT (Hybrid) │
+│  Cloud Enrich or Nano     │                  │  PREFER_ON_DEVICE (Nano  │
+│  Telemetry + Audit Trail  │                  │  first, Cloud fallback)  │
+└───────────────────────────┘                  └──────────────────────────┘
 ```
 
-- **Local Vision:** `@mediapipe/tasks-vision` (`EfficientDet-Lite0` for realtime AR + `EfficientDet-Lite2` for 1-frame Focus Scan) behind the `FoodDetector` interface, with IoU tracking (`0.35`, `300ms` persistence, `750ms` lock) and a HiDPI `requestAnimationFrame` HUD (`LERP 0.25`).
+- **Context-Aware Orchestrator (`src/lib/context-evaluator.ts`):** Evaluates `(task, complexityScore 0–100, network, nanoStatus, cloudConsent, routingPreference)` across 3 tiers — 1-time Cloud consent on non-Nano devices, local/offline `ONLY_ON_DEVICE` (including compact Nano Basic Drafts for Plan & Cook), and online `PREFER_ON_DEVICE` / `ONLY_IN_CLOUD` auto-routing.
+- **Local Vision:** `@mediapipe/tasks-vision` (`EfficientDet-Lite0` for realtime AR + `EfficientDet-Lite2` for 1-frame Focus Scan) behind the swappable `FoodDetector` interface, with IoU tracking (`0.35`, `300ms` persistence, `750ms` lock) and a HiDPI `requestAnimationFrame` HUD (`LERP 0.25`).
 - **Persistent Inventory:** Canonical ingredient deduplication and user-confirmed quantities stored in IndexedDB (`nutrisight-ar`).
 - **Hybrid AI Router (`src/lib/ai-router.ts`):**
-  - `generateInitialPlan`: `InferenceMode.ONLY_IN_CLOUD` + Firebase App Check (`ReCaptchaEnterpriseProvider`)
-  - `adaptMenuLocally`: `InferenceMode.ONLY_ON_DEVICE` (with optional `PREFER_ON_DEVICE` fallback when online, `?mockNano=1` `SIMULATED` dev mode, and `AbortController` + cache)
-  - `generateFinalCookingPlan`: `InferenceMode.ONLY_IN_CLOUD` using the original plan, confirmed inventory, and accepted adaptation
-- **Offline & Telemetry:** Service Worker (`public/sw.js`) caches the app shell, MediaPipe WASM, and `.tflite` models; `InferenceMonitor` displays measured inference source, Nano availability, device/cloud counts, latency, cache hits, detection FPS, canvas FPS, and offline readiness.
+  - `generateInitialPlan`: Context-routed `ONLY_IN_CLOUD` (default `gemini-3.5-flash-lite`, ~2s) + Firebase App Check (`ReCaptchaEnterpriseProvider`), or `ONLY_ON_DEVICE` Nano Basic Local Draft when offline with one-click *Enrich with Cloud*
+  - `adaptMenuLocally`: Native `InferenceMode.PREFER_ON_DEVICE` (Nano first with SDK dynamic Cloud fallback) or `ONLY_ON_DEVICE` when offline/strict, plus `?mockNano=1` `SIMULATED` dev mode and `AbortController` + cache
+  - `generateFinalCookingPlan`: Context-routed `ONLY_IN_CLOUD` (or offline Nano Basic Local Draft) merging original plan, confirmed inventory, and accepted adaptation
+- **Offline & Telemetry:** Service Worker (`public/sw.js`) caches the app shell, MediaPipe WASM, and `.tflite` models; `InferenceMonitor` displays real inference source, last routing decision & complexity score, Nano availability, device/cloud counts, latency, cache hits, detection FPS, canvas FPS, and offline readiness.
 
 ## Local Setup
 

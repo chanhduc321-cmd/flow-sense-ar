@@ -10,6 +10,7 @@ import {
   computeMissingIngredients,
   getConfirmedInventory,
 } from "@/lib/ai-router"
+import { evaluateContext } from "@/lib/context-evaluator"
 import {
   checkNanoAvailability,
   initializeNanoOnUserAction,
@@ -17,6 +18,7 @@ import {
   type NanoAvailability,
 } from "@/lib/firebase"
 import type { IngredientMemory } from "@/lib/inventory/inventory-store"
+import { RoutingStatusBar, useRoutingPrefs } from "@/components/RoutingStatusBar"
 import {
   loadAdaptation,
   loadInventory,
@@ -52,11 +54,12 @@ export function AdaptWorkspace() {
   const [inventory, setInventory] = useState<IngredientMemory[]>([])
   const [adaptation, setAdaptation] = useState<MenuAdaptation | null>(null)
   const [inferenceSource, setInferenceSource] = useState<InferenceSourceLabel | null>(null)
+  const [didFallback, setDidFallback] = useState(false)
   const [latencyMs, setLatencyMs] = useState<number | null>(null)
   const [fromCache, setFromCache] = useState(false)
   const [nanoStatus, setNanoStatus] = useState<NanoAvailability>("unsupported")
   const [downloadProgress, setDownloadProgress] = useState<number | null>(null)
-  const [allowCloudFallback, setAllowCloudFallback] = useState(false)
+  const { cloudConsent, preference, grantCloudConsent, updatePreference } = useRoutingPrefs()
   const isOnline = useSyncExternalStore(subscribeOnline, getOnlineSnapshot, () => true)
   const [isRunning, setIsRunning] = useState(false)
   const [isInitializingNano, setIsInitializingNano] = useState(false)
@@ -101,9 +104,22 @@ export function AdaptWorkspace() {
     () => computeMissingIngredients(plan, confirmedInventory),
     [plan, confirmedInventory],
   )
+  const routingDecision = useMemo(
+    () =>
+      evaluateContext({
+        task: "adapt",
+        isOnline,
+        nanoStatus,
+        cloudConsent,
+        preference,
+        missingCount: missingIngredients.length,
+        totalRequiredCount: plan.requiredIngredients.length,
+      }),
+    [isOnline, nanoStatus, cloudConsent, preference, missingIngredients.length, plan.requiredIngredients.length],
+  )
   const currentKey = useMemo(
-    () => computeAdaptationCacheKey(plan, confirmedInventory, allowCloudFallback),
-    [plan, confirmedInventory, allowCloudFallback],
+    () => computeAdaptationCacheKey(plan, confirmedInventory, routingDecision.mode ?? "only_on_device"),
+    [plan, confirmedInventory, routingDecision.mode],
   )
   const hasInventoryChanged = lastAdaptedKey !== "" && currentKey !== lastAdaptedKey
 
@@ -131,12 +147,12 @@ export function AdaptWorkspace() {
 
   async function handleRequestAdaptation() {
     setError("")
-    if (!mockNano && !allowCloudFallback && nanoStatus !== "available") {
-      setError(
-        nanoStatus === "downloadable" || nanoStatus === "downloading"
-          ? "Gemini Nano is not downloaded on this browser yet. Click 'Prepare Gemini Nano' first, or enable Cloud fallback."
-          : "Gemini Nano is unavailable on this browser/device. Enable Cloud fallback when online, or test UI with ?mockNano=1.",
-      )
+    if (!mockNano && routingDecision.action === "blocked_offline") {
+      setError(routingDecision.reason)
+      return
+    }
+    if (!mockNano && routingDecision.action === "needs_cloud_consent") {
+      setError("Please grant one-time Cloud AI permission above to adapt without local Gemini Nano.")
       return
     }
     if (!mockNano && !isFirebaseConfigured()) {
@@ -151,8 +167,8 @@ export function AdaptWorkspace() {
     setIsRunning(true)
     try {
       const result = await adaptMenuLocally(plan, inventory, {
-        allowCloudFallback,
-        forceCloud: allowCloudFallback && nanoStatus !== "available",
+        decision: routingDecision,
+        isOnline,
         mockNano,
         signal: controller.signal,
       })
@@ -160,6 +176,7 @@ export function AdaptWorkspace() {
       if (controller.signal.aborted) return
       setAdaptation(result.adaptation)
       setInferenceSource(result.inferenceSource)
+      setDidFallback(result.didFallback)
       setLatencyMs(result.latencyMs)
       setFromCache(result.fromCache)
       setLastAdaptedKey(currentKey)
@@ -169,7 +186,7 @@ export function AdaptWorkspace() {
       const message =
         cause instanceof Error
           ? cause.message
-          : "On-device adaptation failed. Check Nano availability or enable Cloud fallback."
+          : "Menu adaptation failed. Check Nano availability or switch to Auto Hybrid."
       setError(message)
     } finally {
       if (!controller.signal.aborted) {
@@ -248,25 +265,21 @@ export function AdaptWorkspace() {
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#171e19] px-4 py-3 text-xs text-zinc-300">
-        <label className="flex cursor-pointer items-center gap-2">
-          <input
-            type="checkbox"
-            checked={allowCloudFallback}
-            onChange={(event) => setAllowCloudFallback(event.target.checked)}
-            className="rounded border-white/20 bg-[#111713]"
-          />
-          <span>
-            Allow Cloud fallback (<code className="text-zinc-200">PREFER_ON_DEVICE</code>) when online
-          </span>
-        </label>
-        {hasInventoryChanged && (
-          <span className="inline-flex items-center gap-1 text-amber-300">
-            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-            Confirmed inventory changed — click Adapt Menu to refresh
-          </span>
-        )}
-      </div>
+      <RoutingStatusBar
+        decision={routingDecision}
+        nanoStatus={nanoStatus}
+        preference={preference}
+        onPreferenceChange={updatePreference}
+        onGrantCloudConsent={grantCloudConsent}
+        extraNote={
+          hasInventoryChanged ? (
+            <span className="inline-flex items-center gap-1 text-amber-300">
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              Inventory changed — click Adapt Menu
+            </span>
+          ) : undefined
+        }
+      />
 
       {error && (
         <p className="rounded-lg border border-red-400/30 bg-red-950/30 p-3 text-sm text-red-200" role="alert">
@@ -348,7 +361,9 @@ export function AdaptWorkspace() {
                   {inferenceSource === "on_device"
                     ? "On-device (Gemini Nano)"
                     : inferenceSource === "in_cloud"
-                      ? "Cloud (Fallback)"
+                      ? didFallback
+                        ? "Cloud (Auto-fallback · PREFER_ON_DEVICE)"
+                        : "Cloud (Gemini)"
                       : "SIMULATED"}
                   {fromCache ? " · Cached" : latencyMs !== null ? ` · ${latencyMs} ms` : ""}
                 </span>

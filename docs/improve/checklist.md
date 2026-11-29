@@ -1,77 +1,78 @@
-# FlowSense AR — Improvement Checklist
+# FlowSense AR — Improvement Checklist (v2)
 
-> Deadline: **01/12/2026 05:00 SA (giờ VN)**. Còn ~4 ngày. Tập trung vào proof-of-working, không add feature mới.
-
----
-
-## 🔴 P0 — Phải làm (không có thì demo chết)
-
-- [ ] **M1 chạy thật trên Desktop Chrome** — camera mở, EfficientDet detect banana/apple/orange ổn định, AR box không giật
-- [ ] **M1 chạy được trên điện thoại qua HTTPS (ngrok)** — verify camera permission và canvas overlay đúng tỉ lệ
-- [ ] **Record video demo M1** — lia camera qua 2–3 loại đồ ăn, box hiện đúng màu `SCANNING / MATCHED / EXTRA`
+> Deadline: **01/12/2026 05:00 SA (giờ VN)**. Còn ~38 tiếng (cập nhật chiều 29/11).  
+> M1→M5 đã code xong. T1 (Nano offline) và T2 (dry run full flow) đã manual test thành công.
 
 ---
 
-## 🟠 P1 — Focus Scan bằng Gemini Flash Vision (breakthrough thật)
+## So sánh plan cũ vs thực tế
 
-> Lý do: EfficientDet-Lite0 chỉ nhận ~10 món COCO. Rau củ Việt Nam không detect được.  
-> Fix: User tap vào item → gửi 1 frame ảnh lên Gemini Flash → trả về tên + ước lượng số lượng.
-
-- [ ] Thêm nút **"Scan này"** (Focus Scan) trên HUD khi user tap vào vùng camera
-- [ ] Gọi Gemini Flash với ảnh crop vùng tap → parse tên nguyên liệu + quantity ước tính
-- [ ] Hiển thị kết quả dưới dạng card xác nhận (Confirm / Bỏ)
-- [ ] Nếu offline → disable nút Focus Scan, hiện tooltip "Cần kết nối mạng"
-- [ ] Đảm bảo Focus Scan dùng `InferenceMode.ONLY_IN_CLOUD` → đúng tiêu chí kỹ thuật
-
----
-
-## 🟠 P1 — AR HUD thông minh hơn: Checklist realtime
-
-> Giám khảo cần thấy *giá trị* ngay trên màn hình, không cần đọc UI.
-
-- [ ] Hiển thị **sidebar "Còn thiếu"** bên cạnh camera — danh sách nguyên liệu từ Plan chưa detect được
-- [ ] Khi detect được món trong plan → gạch tên khỏi list ngay lập tức (animation)
-- [ ] Hiển thị `X/N nguyên liệu đã tìm thấy` dạng progress bar trên HUD
-- [ ] Màu `MATCHED` (emerald) = có trong plan, `EXTRA` (amber) = ngoài plan — giữ đúng spec
+| Plan cũ (hôm trước) | Thực tế hôm nay | Kết quả |
+|---|---|---|
+| M1 chạy thật Desktop Chrome | M1→M5 all checked | ✅ Vượt kỳ vọng |
+| Nano offline verify | Đã verify thật (T1) | ✅ Done |
+| End-to-end dry run | Đã manual test full flow (T2) | ✅ Done |
+| Focus Scan (Gemini Flash) | Chưa implement (cắt/để sau cùng) | ⏸️ Defer |
+| Context Evaluator (dynamic routing) | Đã implement 3 tầng + Score 0–100 (T7) | ✅ Done |
+| Inference monitor với số thật | Đã implement + đồng bộ routing decision (T8) | ✅ Done |
+| PREFER_ON_DEVICE mode | Đã chuẩn hóa SDK dynamic fallback thật (T6) | ✅ Done |
+| Backbone concept vào README | Đã surface lên Landing page & README (T10) | ✅ Done |
+| Video demo | Chưa có | ❌ Còn thiếu |
+| Deploy HTTPS | Chưa làm | ❌ Còn thiếu |
+| Devpost submission | Chưa làm | ❌ Còn thiếu |
 
 ---
 
-## 🟡 P2 — Gemini Nano offline thật (killer demo)
+## 🔴 MUST — Không có thì không nộp được
 
-> Đây là thứ không project nào fake được nếu chạy được.
-
-- [ ] Verify Desktop Chrome hỗ trợ Gemini Nano (`chrome://flags` → `Prompt API for Gemini Nano`)
-- [ ] Implement M3: khởi tạo Nano sau user interaction, hiện download progress
-- [ ] Test luồng offline: tắt WiFi → thay đổi inventory → Nano trả về gợi ý mới trong <5s
-- [ ] Hiển thị badge **"ON-DEVICE"** / **"CLOUD"** rõ ràng theo inference source thật từ SDK
-- [ ] Record video demo: tắt WiFi trực tiếp trên màn hình → Nano vẫn chạy
+- [x] **T1** — Verify Nano offline thật: bật flag, tắt WiFi, chạy Adapt → Nano trả kết quả *(Done — đã verify)*
+- [x] **T2** — Dry run end-to-end: `Plan → Scan → Adapt → Cook` không bị bug, không stuck *(Done — đã manual test full flow)*
+- [ ] **T3** — Deploy lên Vercel hoặc Firebase Hosting (HTTPS bắt buộc cho camera API)
+- [ ] **T4** — Record video demo ≤3 phút: cover online flow + tắt WiFi → Nano vẫn chạy
+- [ ] **T5** — Submit Devpost trước 01/12 05:00 SA
 
 ---
 
-## 🟡 P2 — Telemetry & Proof
+## 🟠 HIGH — Trực tiếp tăng điểm tiêu chí cuộc thi
 
-> Tiêu chí "Technological Implementation" cần số liệu thật.
-
-- [ ] Inference monitor hiện: source (device/cloud), latency ms, detection FPS, cache hits
-- [ ] Không hardcode bất kỳ con số nào — chỉ dùng giá trị đo thực tế
-- [ ] Offline readiness indicator hiện rõ trên mọi màn hình
-
----
-
-## 🟢 P3 — Demo Polish (nếu còn thời gian)
-
-- [ ] M4: Gemini Cloud sinh meal plan ban đầu và cooking plan cuối
-- [ ] Màn hình Plan có form nhập người ăn, ngân sách, sở thích
-- [ ] Màn hình Cook hiển thị cooking timeline + dependencies
-- [ ] Error state rõ ràng khi model không khả dụng (không silent fail)
-- [ ] README có link video demo + ảnh chụp màn hình
+- [x] **T6** — Chuẩn hóa `PREFER_ON_DEVICE` với dynamic fallback thật của Firebase AI Logic SDK (gỡ bỏ `forceCloud` bypass)
+- [x] **T7** — Implement `evaluateContext(...)` 3 tầng + Orchestrator Score 0–100 + Cloud Consent 1 lần + Nano Basic Local cho Plan/Cook offline
+- [x] **T8** — Hiển thị Routing Decision Badge (`Mode · Score/100 · Lý do`) trên Plan/Adapt/Cook + đồng bộ vào `InferenceMonitor`
+- [x] **T9** — Verify model name `gemini-3.5-flash-lite` *(Done — `gemini-3.5-flash-lite` phản hồi ~2s rất nhanh; bản 3.8 flash >2 phút dễ timeout nên giữ nguyên `gemini-3.5-flash-lite`)*
+- [x] **T10** — Backbone concept (`Plan → Sense → Adapt → Execute → QC`, Food là Demo Vertical #1) vào README chính + Landing page
 
 ---
 
-## 📦 Nộp bài (Devpost checklist)
+## 🟡 MEDIUM — Chỉ làm nếu còn dư thời gian
 
-- [ ] Deploy lên Vercel hoặc Firebase Hosting (HTTPS bắt buộc cho camera)
-- [ ] `.env.example` đầy đủ, không commit key thật
-- [ ] Video demo ≤3 phút: cover đủ 4 pha PLAN→MARKET→ADAPT→COOK
-- [ ] Mô tả Devpost nêu rõ: hybrid inference, offline capability, Firebase stack
-- [ ] Submit trước **01/12/2026 05:00 SA**
+- [ ] **T11** — Focus Scan: user tap item trên HUD → Gemini Flash Vision 1 frame → tên + qty → Confirm card
+- [ ] **T12** — Focus Scan offline: disable button + tooltip rõ khi mất mạng, dùng `ONLY_IN_CLOUD`
+
+---
+
+## 🟢 NICE — Nếu còn thời gian
+
+- [ ] **T13** — Checklist "Còn thiếu" realtime trên HUD: gạch tên khi detect được, progress bar X/N
+- [ ] **T14** — Test responsive mobile + fix canvas overlay nếu lệch tỉ lệ
+- [ ] **T15** — Devpost description: nêu rõ hybrid inference, offline, Firebase stack + backbone pitch (`Plan → Sense → Adapt → Execute → QC`)
+
+---
+
+## Thứ tự làm cho 38 tiếng còn lại
+
+```
+Chiều/Tối 29/11:   T9 → T6/T7 → T8 → T10  (Verify model + Context Evaluator + UI badge + Backbone README/Landing)
+Sáng/Chiều 30/11:  T3 → T4                 (Deploy HTTPS + test prod App Check/SW + Record video demo)
+Tối 30/11 (<23h):  T15 → T5                (Viết Devpost + Submit sớm trước 01/12 05:00 SA)
+```
+
+---
+
+## Điểm dự kiến sau khi hoàn thành
+
+| Tiêu chí | Hiện tại | Sau MUST+HIGH | Sau full |
+|---|---|---|---|
+| Technological Implementation | 7.5 | **9.0** | 9.5 |
+| Potential Impact | 7.0 | 7.5 | **8.5** |
+| Quality of Idea | 7.5 | **9.0** | 9.5 |
+| **Trung bình** | **7.3** | **8.5** | **9.2** |

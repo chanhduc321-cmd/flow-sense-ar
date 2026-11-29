@@ -2,9 +2,15 @@
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import Link from "next/link"
-import { ChefHat, Clock, Cloud, RefreshCw, Sparkles, WifiOff } from "lucide-react"
+import { ChefHat, Clock, Cloud, Cpu, RefreshCw, Sparkles, WifiOff } from "lucide-react"
+import { RoutingStatusBar, useRoutingPrefs } from "@/components/RoutingStatusBar"
 import { generateFinalCookingPlan, getConfirmedInventory } from "@/lib/ai-router"
-import { isFirebaseConfigured } from "@/lib/firebase"
+import { evaluateContext } from "@/lib/context-evaluator"
+import {
+  checkNanoAvailability,
+  isFirebaseConfigured,
+  type NanoAvailability,
+} from "@/lib/firebase"
 import type { IngredientMemory } from "@/lib/inventory/inventory-store"
 import {
   loadAdaptation,
@@ -16,6 +22,7 @@ import {
 import {
   SAMPLE_MEAL_PLAN,
   type CookingPlan,
+  type InferenceSourceLabel,
   type MealPlan,
   type MenuAdaptation,
 } from "@/lib/types/meal-workflow"
@@ -39,15 +46,25 @@ export function CookWorkspace() {
   const [inventory, setInventory] = useState<IngredientMemory[]>([])
   const [adaptation, setAdaptation] = useState<MenuAdaptation | null>(null)
   const [cookingPlan, setCookingPlan] = useState<CookingPlan | null>(null)
+  const [inferenceSource, setInferenceSource] = useState<InferenceSourceLabel | null>(null)
+  const [isBasicLocalDraft, setIsBasicLocalDraft] = useState(false)
+  const [nanoStatus, setNanoStatus] = useState<NanoAvailability>("unsupported")
   const [latencyMs, setLatencyMs] = useState<number | null>(null)
   const [isRunning, setIsRunning] = useState(false)
   const [error, setError] = useState("")
+  const { cloudConsent, preference, grantCloudConsent, updatePreference } = useRoutingPrefs()
   const isOnline = useSyncExternalStore(subscribeOnline, getOnlineSnapshot, () => true)
   const abortRef = useRef<AbortController | null>(null)
 
   useEffect(() => {
-    void Promise.all([loadMealPlan(), loadInventory(), loadAdaptation(), loadCookingPlan()])
-      .then(([savedPlan, savedInventory, savedAdaptation, savedCookingPlan]) => {
+    void Promise.all([
+      loadMealPlan(),
+      loadInventory(),
+      loadAdaptation(),
+      loadCookingPlan(),
+      checkNanoAvailability(),
+    ])
+      .then(([savedPlan, savedInventory, savedAdaptation, savedCookingPlan, availability]) => {
         if (savedPlan) {
           setPlan(savedPlan)
           setIsSamplePlan(false)
@@ -55,6 +72,7 @@ export function CookWorkspace() {
         setInventory(savedInventory)
         if (savedAdaptation) setAdaptation(savedAdaptation)
         if (savedCookingPlan) setCookingPlan(savedCookingPlan)
+        setNanoStatus(availability)
       })
       .catch(() => {
         // Keep defaults if IndexedDB fails.
@@ -67,9 +85,38 @@ export function CookWorkspace() {
 
   const confirmedInventory = useMemo(() => getConfirmedInventory(inventory), [inventory])
 
-  async function handleGenerateCookingPlan() {
-    if (!isOnline) {
-      setError("Waiting for connectivity. Cloud cooking plan generation requires internet.")
+  const routingDecision = useMemo(
+    () =>
+      evaluateContext({
+        task: "cook",
+        isOnline,
+        nanoStatus,
+        cloudConsent,
+        preference,
+        servings: plan.servings,
+      }),
+    [isOnline, nanoStatus, cloudConsent, preference, plan.servings],
+  )
+
+  async function handleGenerateCookingPlan(preferCloudEnrich = false) {
+    const decision = preferCloudEnrich
+      ? evaluateContext({
+          task: "cook",
+          isOnline,
+          nanoStatus,
+          cloudConsent: "granted",
+          preference: "auto",
+          servings: plan.servings,
+          preferCloudEnrich: true,
+        })
+      : routingDecision
+
+    if (decision.action === "blocked_offline") {
+      setError(decision.reason)
+      return
+    }
+    if (decision.action === "needs_cloud_consent") {
+      setError("Please grant one-time Cloud AI permission above to generate a cooking plan.")
       return
     }
     if (!isFirebaseConfigured()) {
@@ -87,8 +134,11 @@ export function CookWorkspace() {
     try {
       const result = await generateFinalCookingPlan(plan, inventory, adaptation, {
         signal: controller.signal,
+        decision,
       })
       setCookingPlan(result.cookingPlan)
+      setInferenceSource(result.inferenceSource)
+      setIsBasicLocalDraft(result.isBasicLocalDraft)
       setLatencyMs(result.latencyMs)
       await saveCookingPlan(result.cookingPlan)
     } catch (err) {
@@ -96,7 +146,7 @@ export function CookWorkspace() {
       setError(
         err instanceof Error
           ? err.message
-          : "Could not generate final cooking plan from Gemini Cloud.",
+          : "Could not generate final cooking plan. Please try again.",
       )
     } finally {
       setIsRunning(false)
@@ -129,7 +179,17 @@ export function CookWorkspace() {
         </div>
       </div>
 
-      <div className="mt-6 grid gap-4 md:grid-cols-3">
+      <div className="mt-4">
+        <RoutingStatusBar
+          decision={routingDecision}
+          nanoStatus={nanoStatus}
+          preference={preference}
+          onPreferenceChange={updatePreference}
+          onGrantCloudConsent={grantCloudConsent}
+        />
+      </div>
+
+      <div className="mt-4 grid gap-4 md:grid-cols-3">
         <div className="rounded-xl border border-white/10 bg-[#171e19] p-4">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
@@ -193,8 +253,8 @@ export function CookWorkspace() {
       <div className="mt-5 flex flex-wrap items-center gap-3">
         <button
           type="button"
-          onClick={() => void handleGenerateCookingPlan()}
-          disabled={isRunning || !isOnline}
+          onClick={() => void handleGenerateCookingPlan(false)}
+          disabled={isRunning || routingDecision.action === "blocked_offline"}
           className="inline-flex items-center gap-2 rounded-lg bg-emerald-300 px-5 py-2.5 text-sm font-semibold text-emerald-950 hover:bg-emerald-200 disabled:cursor-not-allowed disabled:opacity-50"
         >
           {isRunning ? (
@@ -202,13 +262,23 @@ export function CookWorkspace() {
           ) : (
             <Sparkles className="h-4 w-4" aria-hidden="true" />
           )}
-          {isRunning ? "Building cooking plan…" : "Generate Final Cooking Plan"}
+          {isRunning
+            ? "Building cooking plan…"
+            : routingDecision.isBasicLocalDraft
+              ? "Generate Local Draft (Nano)"
+              : "Generate Final Cooking Plan"}
         </button>
 
-        {!isOnline && (
-          <span className="text-xs text-amber-300" role="status">
-            Waiting for connectivity — Cloud cooking plan is disabled while offline.
-          </span>
+        {cookingPlan && isBasicLocalDraft && isOnline && (
+          <button
+            type="button"
+            onClick={() => void handleGenerateCookingPlan(true)}
+            disabled={isRunning}
+            className="inline-flex items-center gap-2 rounded-lg border border-sky-300/40 bg-sky-950/40 px-4 py-2.5 text-sm font-semibold text-sky-200 hover:bg-sky-900/50 disabled:opacity-50"
+          >
+            <Cloud className="h-4 w-4" aria-hidden="true" />
+            Enrich with Cloud
+          </button>
         )}
       </div>
 
@@ -225,10 +295,21 @@ export function CookWorkspace() {
         <div className="mt-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#171e19] px-4 py-3 text-xs">
             <div className="flex items-center gap-2">
-              <Cloud className="h-4 w-4 text-sky-300" aria-hidden="true" />
-              <span className="font-semibold text-sky-200">
-                Inference source: Cloud (Gemini · ONLY_IN_CLOUD)
-              </span>
+              {inferenceSource === "on_device" ? (
+                <>
+                  <Cpu className="h-4 w-4 text-emerald-300" aria-hidden="true" />
+                  <span className="font-semibold text-emerald-200">
+                    Inference source: On-device (Gemini Nano · Basic Draft)
+                  </span>
+                </>
+              ) : (
+                <>
+                  <Cloud className="h-4 w-4 text-sky-300" aria-hidden="true" />
+                  <span className="font-semibold text-sky-200">
+                    Inference source: Cloud (Gemini · ONLY_IN_CLOUD)
+                  </span>
+                </>
+              )}
               {latencyMs !== null && <span className="text-zinc-400">· {latencyMs} ms</span>}
             </div>
             <div className="flex items-center gap-2 text-zinc-300">

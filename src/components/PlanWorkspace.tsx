@@ -1,12 +1,18 @@
 "use client"
 
-import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react"
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react"
 import Link from "next/link"
-import { ArrowRight, Cloud, RefreshCw, Sparkles, WifiOff } from "lucide-react"
+import { ArrowRight, Cloud, Cpu, RefreshCw, Sparkles, WifiOff } from "lucide-react"
+import { RoutingStatusBar, useRoutingPrefs } from "@/components/RoutingStatusBar"
 import { generateInitialPlan } from "@/lib/ai-router"
-import { isFirebaseConfigured } from "@/lib/firebase"
+import { evaluateContext } from "@/lib/context-evaluator"
+import {
+  checkNanoAvailability,
+  isFirebaseConfigured,
+  type NanoAvailability,
+} from "@/lib/firebase"
 import { loadMealPlan, saveMealPlan } from "@/lib/storage/indexed-db"
-import type { MealPlan } from "@/lib/types/meal-workflow"
+import type { InferenceSourceLabel, MealPlan } from "@/lib/types/meal-workflow"
 
 function subscribeOnline(callback: () => void) {
   window.addEventListener("online", callback)
@@ -27,15 +33,20 @@ export function PlanWorkspace() {
   const [prepTimeMinutes, setPrepTimeMinutes] = useState("30")
   const [preferences, setPreferences] = useState("")
   const [plan, setPlan] = useState<MealPlan | null>(null)
+  const [inferenceSource, setInferenceSource] = useState<InferenceSourceLabel | null>(null)
+  const [isBasicLocalDraft, setIsBasicLocalDraft] = useState(false)
+  const [nanoStatus, setNanoStatus] = useState<NanoAvailability>("unsupported")
   const [latencyMs, setLatencyMs] = useState<number | null>(null)
   const [isRunning, setIsRunning] = useState(false)
   const [error, setError] = useState("")
+  const { cloudConsent, preference, grantCloudConsent, updatePreference } = useRoutingPrefs()
   const isOnline = useSyncExternalStore(subscribeOnline, getOnlineSnapshot, () => true)
   const abortRef = useRef<AbortController | null>(null)
 
   useEffect(() => {
-    void loadMealPlan()
-      .then((saved) => {
+    void Promise.all([loadMealPlan(), checkNanoAvailability()])
+      .then(([saved, availability]) => {
+        setNanoStatus(availability)
         if (!saved) return
         setPlan(saved)
         setServings(String(saved.servings))
@@ -52,10 +63,45 @@ export function PlanWorkspace() {
     }
   }, [])
 
-  async function handleSubmit(event: FormEvent) {
-    event.preventDefault()
-    if (!isOnline) {
-      setError("You are offline. Cloud meal planning requires an internet connection.")
+  const parsedServings = Number.parseInt(servings, 10)
+  const parsedPrepTime = Number.parseInt(prepTimeMinutes, 10)
+  const constraintCount =
+    (budget.trim() ? 1 : 0) + (preferences.trim() ? 1 : 0) + (prepTimeMinutes.trim() ? 1 : 0)
+
+  const routingDecision = useMemo(
+    () =>
+      evaluateContext({
+        task: "plan",
+        isOnline,
+        nanoStatus,
+        cloudConsent,
+        preference,
+        constraintCount,
+        servings: Number.isFinite(parsedServings) ? parsedServings : 2,
+      }),
+    [isOnline, nanoStatus, cloudConsent, preference, constraintCount, parsedServings],
+  )
+
+  async function runPlanGeneration(preferCloudEnrich = false) {
+    const decision = preferCloudEnrich
+      ? evaluateContext({
+          task: "plan",
+          isOnline,
+          nanoStatus,
+          cloudConsent: "granted",
+          preference: "auto",
+          constraintCount,
+          servings: Number.isFinite(parsedServings) ? parsedServings : 2,
+          preferCloudEnrich: true,
+        })
+      : routingDecision
+
+    if (decision.action === "blocked_offline") {
+      setError(decision.reason)
+      return
+    }
+    if (decision.action === "needs_cloud_consent") {
+      setError("Please grant one-time Cloud AI permission above to generate a meal plan.")
       return
     }
     if (!isFirebaseConfigured()) {
@@ -70,9 +116,6 @@ export function PlanWorkspace() {
     setError("")
     setIsRunning(true)
 
-    const parsedServings = Number.parseInt(servings, 10)
-    const parsedPrepTime = Number.parseInt(prepTimeMinutes, 10)
-
     try {
       const result = await generateInitialPlan(
         {
@@ -82,9 +125,11 @@ export function PlanWorkspace() {
             Number.isFinite(parsedPrepTime) && parsedPrepTime > 0 ? parsedPrepTime : undefined,
           preferences: preferences.trim() || undefined,
         },
-        { signal: controller.signal },
+        { signal: controller.signal, decision },
       )
       setPlan(result.plan)
+      setInferenceSource(result.inferenceSource)
+      setIsBasicLocalDraft(result.isBasicLocalDraft)
       setLatencyMs(result.latencyMs)
       await saveMealPlan(result.plan)
     } catch (err) {
@@ -92,11 +137,16 @@ export function PlanWorkspace() {
       setError(
         err instanceof Error
           ? err.message
-          : "Could not generate meal plan from Gemini Cloud.",
+          : "Could not generate meal plan. Please try again.",
       )
     } finally {
       setIsRunning(false)
     }
+  }
+
+  async function handleSubmit(event: FormEvent) {
+    event.preventDefault()
+    await runPlanGeneration(false)
   }
 
   return (
@@ -125,9 +175,19 @@ export function PlanWorkspace() {
         </div>
       </div>
 
+      <div className="mt-4">
+        <RoutingStatusBar
+          decision={routingDecision}
+          nanoStatus={nanoStatus}
+          preference={preference}
+          onPreferenceChange={updatePreference}
+          onGrantCloudConsent={grantCloudConsent}
+        />
+      </div>
+
       <form
         onSubmit={(event) => void handleSubmit(event)}
-        className="mt-6 rounded-xl border border-white/10 bg-[#171e19] p-5"
+        className="mt-4 rounded-xl border border-white/10 bg-[#171e19] p-5"
       >
         <div className="grid gap-4 sm:grid-cols-3">
           <label className="block">
@@ -180,7 +240,7 @@ export function PlanWorkspace() {
         <div className="mt-5 flex flex-wrap items-center gap-3">
           <button
             type="submit"
-            disabled={isRunning || !isOnline}
+            disabled={isRunning || routingDecision.action === "blocked_offline"}
             className="inline-flex items-center gap-2 rounded-lg bg-emerald-300 px-5 py-2.5 text-sm font-semibold text-emerald-950 hover:bg-emerald-200 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {isRunning ? (
@@ -188,8 +248,24 @@ export function PlanWorkspace() {
             ) : (
               <Sparkles className="h-4 w-4" aria-hidden="true" />
             )}
-            {isRunning ? "Generating plan…" : "Generate Meal Plan"}
+            {isRunning
+              ? "Generating plan…"
+              : routingDecision.isBasicLocalDraft
+                ? "Generate Local Draft (Nano)"
+                : "Generate Meal Plan"}
           </button>
+
+          {plan && isBasicLocalDraft && isOnline && (
+            <button
+              type="button"
+              onClick={() => void runPlanGeneration(true)}
+              disabled={isRunning}
+              className="inline-flex items-center gap-2 rounded-lg border border-sky-300/40 bg-sky-950/40 px-4 py-2.5 text-sm font-semibold text-sky-200 hover:bg-sky-900/50 disabled:opacity-50"
+            >
+              <Cloud className="h-4 w-4" aria-hidden="true" />
+              Enrich with Cloud
+            </button>
+          )}
 
           {plan && (
             <Link
@@ -201,12 +277,6 @@ export function PlanWorkspace() {
             </Link>
           )}
         </div>
-
-        {!isOnline && (
-          <p className="mt-3 text-xs text-amber-300" role="status">
-            Waiting for connectivity. Cloud meal planning will be available once you are back online.
-          </p>
-        )}
       </form>
 
       {error && (
@@ -222,10 +292,21 @@ export function PlanWorkspace() {
         <div className="mt-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#171e19] px-4 py-3 text-xs">
             <div className="flex items-center gap-2">
-              <Cloud className="h-4 w-4 text-sky-300" aria-hidden="true" />
-              <span className="font-semibold text-sky-200">
-                Inference source: Cloud (Gemini · ONLY_IN_CLOUD)
-              </span>
+              {inferenceSource === "on_device" ? (
+                <>
+                  <Cpu className="h-4 w-4 text-emerald-300" aria-hidden="true" />
+                  <span className="font-semibold text-emerald-200">
+                    Inference source: On-device (Gemini Nano · Basic Draft)
+                  </span>
+                </>
+              ) : (
+                <>
+                  <Cloud className="h-4 w-4 text-sky-300" aria-hidden="true" />
+                  <span className="font-semibold text-sky-200">
+                    Inference source: Cloud (Gemini · ONLY_IN_CLOUD)
+                  </span>
+                </>
+              )}
               {latencyMs !== null && <span className="text-zinc-400">· {latencyMs} ms</span>}
             </div>
             <span className="text-zinc-400">

@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useSyncExternalStore } from "react"
 import { Activity, ChevronDown, ChevronUp, Cpu, Cloud, HardDrive, Wifi, WifiOff } from "lucide-react"
+import { ROUTING_EVENT, type RoutingEventDetail } from "@/lib/ai-router"
 import { checkNanoAvailability, type NanoAvailability } from "@/lib/firebase"
 import { loadTelemetry } from "@/lib/storage/indexed-db"
 import type { TelemetryStats } from "@/lib/types/meal-workflow"
@@ -40,6 +41,7 @@ export function InferenceMonitor() {
   const [stats, setStats] = useState<TelemetryStats>(EMPTY_STATS)
   const [nanoAvailability, setNanoAvailability] = useState<NanoAvailability>("unsupported")
   const [fps, setFps] = useState<FpsSnapshot>({ detectFps: null, canvasFps: null })
+  const [lastRouting, setLastRouting] = useState<RoutingEventDetail | null>(null)
   const [offlineReady, setOfflineReady] = useState(false)
   const isOnline = useSyncExternalStore(subscribeOnline, getOnlineSnapshot, () => true)
 
@@ -82,13 +84,20 @@ export function InferenceMonitor() {
       if (detail) setFps(detail)
     }
 
+    const onRouting = (event: Event) => {
+      const detail = (event as CustomEvent<RoutingEventDetail>).detail
+      if (detail) setLastRouting(detail)
+    }
+
     window.addEventListener(TELEMETRY_EVENT, onTelemetry)
     window.addEventListener(FPS_EVENT, onFps)
+    window.addEventListener(ROUTING_EVENT, onRouting)
 
     return () => {
       active = false
       window.removeEventListener(TELEMETRY_EVENT, onTelemetry)
       window.removeEventListener(FPS_EVENT, onFps)
+      window.removeEventListener(ROUTING_EVENT, onRouting)
     }
   }, [])
 
@@ -182,6 +191,16 @@ export function InferenceMonitor() {
               <dt className="text-[11px] text-zinc-400">Canvas FPS</dt>
               <dd className="mt-0.5 font-medium text-zinc-100">
                 {fps.canvasFps !== null ? `${fps.canvasFps} fps` : "—"}
+              </dd>
+            </div>
+            <div className="col-span-2">
+              <dt className="text-[11px] text-zinc-400">Last routing decision</dt>
+              <dd className="mt-0.5 font-medium text-zinc-100">
+                {lastRouting
+                  ? `${lastRouting.decision.badgeLabel} · Score ${lastRouting.decision.complexityScore}/100${
+                      lastRouting.didFallback ? " (Auto-fallback)" : ""
+                    }`
+                  : "None yet"}
               </dd>
             </div>
             <div className="col-span-2">

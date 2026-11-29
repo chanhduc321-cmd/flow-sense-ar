@@ -1,4 +1,4 @@
-const CACHE_NAME = "flowsense-ar-v1"
+const CACHE_NAME = "flowsense-ar-v2"
 
 const PRECACHE_URLS = [
   "/",
@@ -46,8 +46,8 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url)
   if (url.origin !== self.location.origin) return
 
-  // Cache-first for local MediaPipe models, WASM, and hashed Next.js static assets.
-  if (url.pathname.startsWith("/mediapipe/") || url.pathname.startsWith("/_next/static/")) {
+  // Cache-first for local MediaPipe models and WASM (static binary assets).
+  if (url.pathname.startsWith("/mediapipe/")) {
     event.respondWith(
       caches.match(request).then((cached) => {
         if (cached) return cached

@@ -1,44 +1,59 @@
-# PantryLens AR source structure
+# FlowSense AR source structure
 
-The [master specification](master-specification.md) defines product behavior and acceptance criteria. This guide maps that work to source files. The [README](../README.md) tracks implementation status and local setup.
+The [master specification](master-specification.md) defines product behavior and acceptance criteria. This guide maps the implemented **Plan → Sense → Adapt → Execute → QC** architecture to source files. See [README](../README.md) for local setup and [milestone checklists](task/README.md) for verification status.
 
-## Current source
+## App Routes (`src/app/`)
 
 | Path | Responsibility |
 | --- | --- |
-| [`src/app/layout.tsx`](../src/app/layout.tsx) | Root layout, application metadata, and shared navigation. |
-| [`src/app/page.tsx`](../src/app/page.tsx) | Overview route at `/`. |
-| [`src/app/scan/page.tsx`](../src/app/scan/page.tsx) | Market camera entry point at `/scan`. |
-| [`src/app/globals.css`](../src/app/globals.css) | Tailwind import and global styles. |
-| [`src/components/ArHudScanner.tsx`](../src/components/ArHudScanner.tsx) | Client-side camera permission, video preview, and stream lifecycle. The phone preview has been tested through ngrok. |
-| [`scripts/setup-vision.mjs`](../scripts/setup-vision.mjs) | Downloads EfficientDet-Lite0 and copies the installed MediaPipe package's WASM into `public/mediapipe/`. |
-| [`next.config.ts`](../next.config.ts) | Configures the allowed development origin for the ngrok tunnel. |
-| [`.env.example`](../.env.example) | Template for Firebase configuration and the cloud model name. |
-| [`package.json`](../package.json) and [`package-lock.json`](../package-lock.json) | Dependencies and commands for development, typecheck, lint, build, and asset preparation. |
+| [`src/app/layout.tsx`](../src/app/layout.tsx) | Root layout, metadata, top navigation, and global `InferenceMonitor`. |
+| [`src/app/page.tsx`](../src/app/page.tsx) | Overview landing page introducing FlowSense AR as a 5-phase Hybrid AI Closed-Loop Engine (with Culinary & Market Prep as Demo Vertical #1). |
+| [`src/app/plan/page.tsx`](../src/app/plan/page.tsx) | **Plan** route (`/plan`) — initial meal planning via Context Evaluator (Cloud or offline Nano local draft). |
+| [`src/app/scan/page.tsx`](../src/app/scan/page.tsx) | **Sense** route (`/scan`) — live AR camera scanner, Focus Scan, and visual inventory confirmation. |
+| [`src/app/adapt/page.tsx`](../src/app/adapt/page.tsx) | **Adapt** route (`/adapt`) — local-first menu adaptation (`PREFER_ON_DEVICE` / `ONLY_ON_DEVICE`). |
+| [`src/app/cook/page.tsx`](../src/app/cook/page.tsx) | **Execute** route (`/cook`) — final cooking plan & timeline synthesis (Cloud or offline Nano local draft). |
+| [`src/app/globals.css`](../src/app/globals.css) | Tailwind v4 import and global dark theme styles. |
 
-The vision setup script generates `public/mediapipe/efficientdet_lite0.tflite` and `public/mediapipe/wasm/`. These assets are gitignored.
+## UI Components (`src/components/`)
 
-## Planned source by milestone
+| Path | Responsibility |
+| --- | --- |
+| [`src/components/PlanWorkspace.tsx`](../src/components/PlanWorkspace.tsx) | Plan input form, Context Evaluator routing, Nano Basic Local draft + *Enrich with Cloud*, and saved checklist view. |
+| [`src/components/ArHudScanner.tsx`](../src/components/ArHudScanner.tsx) | Camera stream lifecycle, throttled MediaPipe detection, IoU tracker coordination, HiDPI canvas HUD, and 1-frame Focus Scan. |
+| [`src/components/InventoryTray.tsx`](../src/components/InventoryTray.tsx) | Missing-items checklist, pending/confirmed inventory management, manual entry, quantity edits, undo, and reset. |
+| [`src/components/AdaptWorkspace.tsx`](../src/components/AdaptWorkspace.tsx) | Nano model preparation, hybrid adaptation execution, substitution review, and acceptance flow. |
+| [`src/components/CookWorkspace.tsx`](../src/components/CookWorkspace.tsx) | Final cooking plan generation, Cloud enrichment from local drafts, recipe cards, dependencies, and timeline view. |
+| [`src/components/RoutingStatusBar.tsx`](../src/components/RoutingStatusBar.tsx) | Shared `RoutingDecision` badge (`Mode · Score/100 · Reason`), 1-time Cloud consent banner, and `Auto Hybrid` / `Strict Local` toggle (`useRoutingPrefs`). |
+| [`src/components/InferenceMonitor.tsx`](../src/components/InferenceMonitor.tsx) | Persistent expandable telemetry HUD showing real inference source, last routing decision, Nano availability, call counts, latency, FPS, and offline cache readiness. |
 
-| Milestone | Proposed path | Responsibility |
-| --- | --- | --- |
-| 1 · Camera and AR HUD | `src/lib/vision/food-detector.ts` | `FoodDetector` contract and the `FoodDetection` data returned to the scanner. |
-| 1 · Camera and AR HUD | `src/lib/vision/mediapipe-food-detector.ts` | MediaPipe adapter, local model and WASM loading, food-label filtering, and video inference. |
-| 1 · Camera and AR HUD | `src/lib/vision/object-tracker.ts` | IoU matching, temporary track IDs, and detection stability. |
-| 1 · Camera and AR HUD | `src/lib/vision/overlay.ts` | Video-to-canvas coordinate mapping and bounding-box drawing. `ArHudScanner.tsx` owns the canvas and schedules rendering. |
-| 2 · Visual Inventory | `src/lib/inventory/` | Canonical ingredient IDs, deduplication, quantity confirmation, and inventory actions. |
-| 2 · Visual Inventory | `src/lib/storage/indexed-db.ts` | Local persistence, starting with the inventory and expanding to plans and settings as those features are implemented. |
-| 3 · Gemini Nano | `src/lib/firebase.ts`, `src/lib/ai-router.ts`, `src/app/adapt/page.tsx` | Firebase initialization, on-device menu adaptation, and its route. |
-| 4 · Gemini Cloud | `src/lib/ai-router.ts`, `src/app/plan/page.tsx`, `src/app/cook/page.tsx` | Initial meal planning and final cooking plans using the accepted adaptation and confirmed inventory. |
-| 5 · Demo Polish | `src/components/InferenceMonitor.tsx`, `public/sw.js` | Inference telemetry UI and offline app asset caching. Verify offline readiness when testing Nano in Milestone 3. |
+## Core Libraries (`src/lib/`)
 
-## Module boundaries
+| Path | Responsibility |
+| --- | --- |
+| [`src/lib/context-evaluator.ts`](../src/lib/context-evaluator.ts) | Pure 3-tier Context Evaluator (`evaluateContext`), complexity scoring (`0–100`), and `localStorage` persistence for Cloud consent & routing preference. |
+| [`src/lib/ai-router.ts`](../src/lib/ai-router.ts) | Firebase AI Logic router (`generateInitialPlan`, `adaptMenuLocally`, `generateFinalCookingPlan`) with `PREFER_ON_DEVICE`, `ONLY_ON_DEVICE`, `ONLY_IN_CLOUD`, caching, `AbortController`, timeouts, and telemetry/routing events. |
+| [`src/lib/ai-local-prompts.ts`](../src/lib/ai-local-prompts.ts) | Compact Gemini Nano prompts and resilient fallback parsers for offline Basic Local Drafts (`Plan` & `Cook`). |
+| [`src/lib/firebase.ts`](../src/lib/firebase.ts) | Firebase App, App Check (`ReCaptchaEnterpriseProvider`), `getAI` (`GoogleAIBackend`), default cloud model (`gemini-3.5-flash-lite`), and Chrome Prompt API Nano availability checks. |
+| [`src/lib/types/meal-workflow.ts`](../src/lib/types/meal-workflow.ts) | Shared TypeScript types for MealPlan, MenuAdaptation, CookingPlan, TelemetryStats, and sample plan fixture. |
+| [`src/lib/inventory/inventory-store.ts`](../src/lib/inventory/inventory-store.ts) | Canonical ingredient normalization, deduplication, and `detected → confirmed` state transitions. |
+| [`src/lib/storage/indexed-db.ts`](../src/lib/storage/indexed-db.ts) | IndexedDB (`nutrisight-ar`) persistence for meal plans, inventory, adaptations, cooking plans, and telemetry. |
+| [`src/lib/vision/food-detector.ts`](../src/lib/vision/food-detector.ts) | Swappable `FoodDetector` interface and `FoodDetection` contract. |
+| [`src/lib/vision/mediapipe-food-detector.ts`](../src/lib/vision/mediapipe-food-detector.ts) | MediaPipe Tasks Vision adapter (`EfficientDet-Lite0` realtime + `EfficientDet-Lite2` Focus Scan) with food-label filtering. |
+| [`src/lib/vision/object-tracker.ts`](../src/lib/vision/object-tracker.ts) | IoU (`0.35`) multi-frame object tracker with persistence (`300ms`) and stability lock (`750ms`). |
+| [`src/lib/vision/overlay.ts`](../src/lib/vision/overlay.ts) | `object-fit` coordinate mapping, mirror handling, and LERP (`0.25`) AR HUD drawing. |
 
-- Routes assemble screens. `ArHudScanner.tsx` manages the camera, passes sampled frames to the detector, and renders the current tracks.
-- The detector returns labels, confidence, and boxes in video coordinates. Tracking assigns temporary IDs within the camera view. The overlay maps the boxes to the displayed video and canvas.
-- Inventory uses canonical ingredient IDs and user-confirmed quantities. A stable track can suggest an inventory entry. Inventory persists through rescans and reloads independently of track IDs.
-- The AI router receives the required plan, confirmed inventory, and accepted adaptation as explicit inputs. IndexedDB holds the application state.
+## Assets & Configuration
 
-## Where to resume
+| Path | Responsibility |
+| --- | --- |
+| [`public/sw.js`](../public/sw.js) | Service Worker (`flowsense-ar-v2`) precaching app routes, MediaPipe WASM, and `.tflite` models for offline execution. |
+| [`scripts/setup-vision.mjs`](../scripts/setup-vision.mjs) | Downloads MediaPipe `.tflite` models and copies WASM binaries into `public/mediapipe/` (gitignored). |
+| [`next.config.ts`](../next.config.ts) | Next.js config including `allowedDevOrigins` for HTTPS tunnel mobile testing. |
+| [`.env.example`](../.env.example) | Template for Firebase keys, App Check site key, and Cloud model name. |
 
-Continue Milestone 1 with the detector, then IoU tracking, then the canvas HUD. Verify the scanner end to end in desktop Chrome and check mobile camera behavior before starting Visual Inventory.
+## Module Boundaries
+
+- **Routes & Workspaces:** Route files assemble workspaces; `ArHudScanner.tsx` owns camera and canvas scheduling.
+- **Vision Stack:** `FoodDetector` returns per-frame detections; `ObjectTracker` owns temporary visual track IDs; `overlay.ts` maps coordinates to canvas.
+- **Inventory:** `inventory-store.ts` owns canonical ingredient IDs and confirmed quantities; IndexedDB persists all workflow state across reloads.
+- **Hybrid AI Orchestration:** `context-evaluator.ts` computes routing decisions purely from context; `ai-router.ts` executes Firebase AI Logic calls and emits measured telemetry and routing events.
