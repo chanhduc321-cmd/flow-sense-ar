@@ -3,6 +3,7 @@ import * as ort from "/fridge/ort.webgpu.min.mjs"
 ort.env.wasm.wasmPaths = "/fridge/"
 ort.env.wasm.numThreads = 1
 const size = 640
+const previewConfidence = 0.45
 const canvas = new OffscreenCanvas(size, size)
 const ctx = canvas.getContext("2d", { willReadFrequently: true })
 const pixels = size * size
@@ -39,7 +40,7 @@ async function detect(bitmap) {
     const data = output.data
     const candidates = []
     for (let i = 0; i < count; i++) {
-      let confidence = 0.62, index = -1
+      let confidence = previewConfidence, index = -1
       for (let c = 0; c < 30; c++) {
         const score = data[(4 + c) * count + i]
         if (score >= confidence) { confidence = score; index = c }

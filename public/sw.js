@@ -1,4 +1,4 @@
-const CACHE_NAME = "flowsense-ar-v7"
+const CACHE_NAME = "flowsense-ar-v8"
 
 const APP_ROUTES = ["/", "/plan", "/scan", "/adapt", "/cook"]
 

@@ -32,6 +32,7 @@ type ScannerHudChromeProps = {
   confirmed: number
   target: number
   totalInventoryCount: number
+  pendingInventoryCount: number
   listItems: readonly HudListItem[]
   sourceLabel: string
   cloudFocus: boolean
@@ -48,6 +49,7 @@ export function ScannerHudChrome({
   confirmed,
   target,
   totalInventoryCount,
+  pendingInventoryCount,
   listItems,
   sourceLabel,
   cloudFocus,
@@ -88,7 +90,7 @@ export function ScannerHudChrome({
               }`}
             />
             <span className="tabular-nums whitespace-nowrap">
-              {target > 0 ? `${confirmed}/${target} items` : `${totalInventoryCount} items`}
+              {target > 0 ? `${confirmed}/${target} items` : `${totalInventoryCount} ${totalInventoryCount === 1 ? "item" : "items"}`}
             </span>
             {listItems.length > 0 &&
               (listExpanded ? (
@@ -181,12 +183,17 @@ export function ScannerHudChrome({
         <button
           type="button"
           onClick={onInventory}
-          className="glass-hud mb-2.5 inline-flex min-h-[42px] items-center gap-1.5 justify-self-start rounded-full px-3.5 py-2 text-xs font-semibold text-[#effaf5] transition hover:bg-[#243e32]"
+          className="glass-hud mb-2.5 inline-flex min-h-[42px] flex-col justify-center justify-self-start rounded-full px-2.5 py-1.5 text-xs font-semibold text-[#effaf5] transition hover:bg-[#243e32] sm:px-3.5"
         >
-          <Layers3 className="h-4 w-4 text-[#78f5b8]" aria-hidden="true" />
-          <span>Inventory</span>
-          <span className="tabular-nums rounded-full bg-[#78f5b8]/20 px-1.5 py-0.5 text-[10px] font-bold text-[#78f5b8]">
-            {totalInventoryCount}
+          <span className="flex items-center gap-1.5">
+            <Layers3 className="h-4 w-4 text-[#78f5b8]" aria-hidden="true" />
+            <span>Inventory</span>
+            <span className="tabular-nums rounded-full bg-[#78f5b8]/20 px-1.5 py-0.5 text-[10px] font-bold text-[#78f5b8]">
+              {totalInventoryCount}
+            </span>
+          </span>
+          <span className="self-center text-[10px] text-[#78f5b8]" aria-live="polite">
+            {pendingInventoryCount > 0 ? `${pendingInventoryCount} to review` : ""}
           </span>
         </button>
 
