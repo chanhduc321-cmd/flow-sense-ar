@@ -8,6 +8,8 @@ import {
 import {
   buildBasicLocalCookPrompt,
   buildBasicLocalPlanPrompt,
+  LOCAL_COOK_RESPONSE_SCHEMA,
+  LOCAL_PLAN_RESPONSE_SCHEMA,
   parseBasicLocalCookFallback,
   parseBasicLocalPlanFallback,
 } from "@/lib/ai-local-prompts"
@@ -693,7 +695,13 @@ export async function generateInitialPlan(
     const model = getGenerativeModel(ai, {
       mode: effectiveMode,
       ...(useLocalBasic
-        ? {}
+        ? {
+            onDeviceParams: {
+              promptOptions: {
+                responseConstraint: LOCAL_PLAN_RESPONSE_SCHEMA,
+              },
+            },
+          }
         : {
             inCloudParams: {
               model: cloudModel,
@@ -971,7 +979,13 @@ export async function generateFinalCookingPlan(
     const model = getGenerativeModel(ai, {
       mode: effectiveMode,
       ...(useLocalBasic
-        ? {}
+        ? {
+            onDeviceParams: {
+              promptOptions: {
+                responseConstraint: LOCAL_COOK_RESPONSE_SCHEMA,
+              },
+            },
+          }
         : {
             inCloudParams: {
               model: cloudModel,
