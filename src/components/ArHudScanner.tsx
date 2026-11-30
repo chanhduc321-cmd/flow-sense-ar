@@ -1,7 +1,7 @@
 "use client"
 
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react"
-import { Check, ScanLine, X } from "lucide-react"
+import { useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type ReactNode, type RefObject } from "react"
+import { Check, ImagePlus, ScanLine, X } from "lucide-react"
 import { FrozenFocusOverlay } from "@/components/FrozenFocusOverlay"
 import { InferenceMonitor } from "@/components/InferenceMonitor"
 import { InventoryTray } from "@/components/InventoryTray"
@@ -20,6 +20,7 @@ import { loadInventory, loadMealPlan, saveInventory } from "@/lib/storage/indexe
 import type { MealPlan } from "@/lib/types/meal-workflow"
 import {
   captureVideoSnapshot,
+  loadImageFileSnapshot,
   runCloudFocusScan,
   type CloudFocusItem,
   type FrozenSnapshot,
@@ -32,9 +33,10 @@ import {
 import { ObjectTracker, type TrackedFoodObject } from "@/lib/vision/object-tracker"
 import { HudOverlayRenderer, type HudTrackInput } from "@/lib/vision/overlay"
 
-import { SmartFridgeDetector } from "@/lib/vision/smart-fridge-detector"
+import { SMART_FRIDGE_LOCK_CONFIDENCE, SmartFridgeDetector } from "@/lib/vision/smart-fridge-detector"
 
 const DETECTION_INTERVAL_MS = 100
+const AUTO_SCAN_HINT_DELAY_MS = 4_000
 const MAX_UNDO_STEPS = 20
 
 function stopTracks(stream: MediaStream | null) {
@@ -123,6 +125,7 @@ function ScannerSheet({ dialogRef, title, children }: {
 export function ArHudScanner() {
   const inventoryDialogRef = useRef<HTMLDialogElement>(null)
   const settingsDialogRef = useRef<HTMLDialogElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -131,6 +134,7 @@ export function ArHudScanner() {
   const focusDetectorRef = useRef<FoodDetector | null>(null)
   const trackerRef = useRef(new ObjectTracker())
   const overlayRef = useRef(new HudOverlayRenderer())
+  const isDetectingRef = useRef(false)
   const tracksRef = useRef<TrackedFoodObject[]>([])
   const inventoryRef = useRef<IngredientMemory[]>([])
   const collectedIdsRef = useRef<Set<string>>(new Set())
@@ -148,15 +152,19 @@ export function ArHudScanner() {
   const [timings, setTimings] = useState("")
   const [detectMs, setDetectMs] = useState<number | null>(null)
   const [mirrored, setMirrored] = useState(false)
+  const readMirrored = useEffectEvent(() => mirrored)
   const [trackedItems, setTrackedItems] = useState<TrackedFoodObject[]>([])
   const [inventory, setInventory] = useState<IngredientMemory[]>([])
   const [mealPlan, setMealPlan] = useState<MealPlan | null>(null)
   const [undoStack, setUndoStack] = useState<IngredientMemory[][]>([])
   const [isInventoryLoaded, setIsInventoryLoaded] = useState(false)
   const [focusBusy, setFocusBusy] = useState(false)
+  const [showAutoScanHint, setShowAutoScanHint] = useState(false)
   const [focusNotice, setFocusNotice] = useState("")
   const [focusDetections, setFocusDetections] = useState<FoodDetection[]>([])
   const [frozenSnapshot, setFrozenSnapshot] = useState<FrozenSnapshot | null>(null)
+  const isFrozen = frozenSnapshot !== null
+  const [frozenSourceType, setFrozenSourceType] = useState<"camera" | "upload">("camera")
   const [cloudFocusBusy, setCloudFocusBusy] = useState(false)
   const [cloudFocusItems, setCloudFocusItems] = useState<CloudFocusItem[]>([])
   const [cloudFocusLatencyMs, setCloudFocusLatencyMs] = useState<number | null>(null)
@@ -250,14 +258,16 @@ export function ArHudScanner() {
   }, [])
 
   useEffect(() => {
-    if (status !== "live" || modelStatus !== "ready") return
+    if (status !== "live" || modelStatus !== "ready" || isFrozen || !isInventoryLoaded) return
 
     let active = true
     let rafId = 0
     let lastVideoTime = -1
     let lastDetectAt = 0
-    let isDetecting = false
     let fpsWindowStart = performance.now()
+    let lastAutoCollectAt = fpsWindowStart
+    let latestDetectionMs: number | null = null
+    let hintShown = false
     const latencies: number[] = []
     let warmed = false
     let detectFrameCount = 0
@@ -273,13 +283,14 @@ export function ArHudScanner() {
       if (
         video &&
         detector &&
-        !isDetecting &&
+        !isDetectingRef.current &&
+        !cloudFocusAbortRef.current &&
         video.currentTime !== lastVideoTime &&
         now - lastDetectAt >= (detector instanceof SmartFridgeDetector ? 1000 / 15 : DETECTION_INTERVAL_MS) &&
         video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
         video.videoWidth > 0
       ) {
-        isDetecting = true
+        isDetectingRef.current = true
         lastDetectAt = now
         lastVideoTime = video.currentTime
         const detectStart = performance.now()
@@ -287,7 +298,7 @@ export function ArHudScanner() {
         void detector
           .detect(video, now)
           .then((detections) => {
-            if (!active) return
+            if (!active || cloudFocusAbortRef.current) return
             const finishedAt = performance.now()
             detectFrameCount += 1
             const latency = finishedAt - detectStart
@@ -296,11 +307,16 @@ export function ArHudScanner() {
               if (latencies.length > 300) latencies.shift()
             }
             warmed = true
-            setDetectMs(Math.round(latency))
-            const nextTracks = tracker.update(detections, detectStart, detector instanceof SmartFridgeDetector ? 0.65 : 0)
+            latestDetectionMs = Math.round(latency)
+            const previousTracks = tracksRef.current
+            const lockConfidence = detector instanceof SmartFridgeDetector ? SMART_FRIDGE_LOCK_CONFIDENCE : 0
+            const nextTracks = tracker.update(detections, detectStart, lockConfidence)
             tracksRef.current = nextTracks
 
-            const lockedTracks = nextTracks.filter((track) => track.isLocked)
+            const lockedTracks = nextTracks.filter((track) =>
+              track.isLocked && !track.isOccluded &&
+              !previousTracks.some((prev) => prev.trackId === track.trackId && prev.isLocked),
+            )
             if (lockedTracks.length > 0) {
               let working = inventoryRef.current
               let anyAdded = false
@@ -318,6 +334,11 @@ export function ArHudScanner() {
               }
               if (anyAdded) {
                 commitInventory(() => working, true)
+                lastAutoCollectAt = finishedAt
+                if (hintShown) {
+                  hintShown = false
+                  setShowAutoScanHint(false)
+                }
               }
             }
 
@@ -328,19 +349,20 @@ export function ArHudScanner() {
             }
           })
           .catch((cause) => {
-            if (active && detector instanceof SmartFridgeDetector) {
+            if (active && !cloudFocusAbortRef.current && detector instanceof SmartFridgeDetector) {
+              clearLiveTracks()
               setModelError(String(cause))
               setModelStatus("error")
             }
           })
           .finally(() => {
-            isDetecting = false
+            isDetectingRef.current = false
           })
       }
 
       const canvas = canvasRef.current
       const ctx = canvas?.getContext("2d")
-      if (ctx && video && video.videoWidth > 0 && video.videoHeight > 0) {
+      if (ctx && video && !cloudFocusAbortRef.current && video.videoWidth > 0 && video.videoHeight > 0) {
         canvasFrameCount += 1
         overlay.render(
           ctx,
@@ -355,13 +377,19 @@ export function ArHudScanner() {
             canvasWidth: canvasSizeRef.current.width,
             canvasHeight: canvasSizeRef.current.height,
             objectFit: "contain",
-            mirrored,
+            mirrored: readMirrored(),
           },
           now,
         )
       }
 
+      if (!hintShown && warmed && now - lastAutoCollectAt >= AUTO_SCAN_HINT_DELAY_MS) {
+        hintShown = true
+        setShowAutoScanHint(true)
+      }
+
       if (now - fpsWindowStart >= 1000) {
+        setDetectMs(latestDetectionMs)
         const sorted = [...latencies].sort((a,b) => a-b)
         if (sorted.length) {
           const percentile = (q: number) => Math.round(sorted[Math.ceil(sorted.length * q) - 1])
@@ -395,13 +423,9 @@ export function ArHudScanner() {
         }),
       )
     }
-  }, [status, modelStatus, mirrored])
+  }, [status, modelStatus, isFrozen, isInventoryLoaded])
 
-  function stopCamera() {
-    requestRef.current += 1
-    stopTracks(streamRef.current)
-    streamRef.current = null
-    if (videoRef.current) videoRef.current.srcObject = null
+  function clearLiveTracks() {
     trackerRef.current.reset()
     overlayRef.current.reset()
     tracksRef.current = []
@@ -413,6 +437,15 @@ export function ArHudScanner() {
     }
     setTrackedItems([])
     setDetectMs(null)
+    setShowAutoScanHint(false)
+  }
+
+  function stopCamera() {
+    requestRef.current += 1
+    stopTracks(streamRef.current)
+    streamRef.current = null
+    if (videoRef.current) videoRef.current.srcObject = null
+    clearLiveTracks()
     setFocusBusy(false)
     setFocusNotice("")
     setFocusDetections([])
@@ -543,6 +576,59 @@ export function ArHudScanner() {
     clearFrozenFocus()
   }
 
+  async function analyzeFrozenSnapshot(
+    snapshot: FrozenSnapshot,
+    sourceType: "camera" | "upload",
+  ) {
+    cloudFocusAbortRef.current?.abort()
+    const controller = new AbortController()
+    cloudFocusAbortRef.current = controller
+
+    clearLiveTracks()
+    setFocusNotice("")
+    setFocusDetections([])
+    setFrozenSourceType(sourceType)
+    setFrozenSnapshot(snapshot)
+    setCloudFocusItems([])
+    setCloudFocusLatencyMs(null)
+
+    if (!isOnline) {
+      setCloudFocusBusy(false)
+      setFocusNotice("Offline — AI Focus Scan (Cloud Vision) requires an internet connection.")
+      return
+    }
+    if (!isFirebaseConfigured()) {
+      setCloudFocusBusy(false)
+      setFocusNotice("Firebase is not configured in .env.local for AI Focus Scan.")
+      return
+    }
+
+    setCloudFocusBusy(true)
+
+    try {
+      const result = await runCloudFocusScan(snapshot, { signal: controller.signal })
+      if (!mountedRef.current || controller.signal.aborted) return
+      setCloudFocusItems(result.items)
+      setCloudFocusLatencyMs(result.latencyMs)
+      if (result.items.length === 0) {
+        setFocusNotice("AI Focus Scan found no food ingredients in this photo. Try another photo or add manually.")
+      }
+    } catch (cause) {
+      if (cause instanceof DOMException && cause.name === "AbortError") return
+      if (mountedRef.current) {
+        setFocusNotice(
+          cause instanceof Error
+            ? `AI Focus Scan failed: ${cause.message}`
+            : "AI Focus Scan could not analyze this frame. You can add items manually from Items.",
+        )
+      }
+    } finally {
+      if (mountedRef.current && !controller.signal.aborted) {
+        setCloudFocusBusy(false)
+      }
+    }
+  }
+
   async function runAiFocusScan() {
     const video = videoRef.current
     if (!video || status !== "live" || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
@@ -563,39 +649,21 @@ export function ArHudScanner() {
       return
     }
 
-    cloudFocusAbortRef.current?.abort()
-    const controller = new AbortController()
-    cloudFocusAbortRef.current = controller
+    await analyzeFrozenSnapshot(snapshot, "camera")
+  }
 
-    setFocusNotice("")
-    setFocusDetections([])
-    setFrozenSnapshot(snapshot)
-    setCloudFocusItems([])
-    setCloudFocusLatencyMs(null)
-    setCloudFocusBusy(true)
+  async function handleUploadImageChange(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0]
+    event.target.value = ""
+    if (!file) return
 
-    try {
-      const result = await runCloudFocusScan(snapshot, { signal: controller.signal })
-      if (!mountedRef.current || controller.signal.aborted) return
-      setCloudFocusItems(result.items)
-      setCloudFocusLatencyMs(result.latencyMs)
-      if (result.items.length === 0) {
-        setFocusNotice("AI Focus Scan found no food ingredients in this frame. Try another angle or add manually.")
-      }
-    } catch (cause) {
-      if (cause instanceof DOMException && cause.name === "AbortError") return
-      if (mountedRef.current) {
-        setFocusNotice(
-          cause instanceof Error
-            ? `AI Focus Scan failed: ${cause.message}`
-            : "AI Focus Scan could not analyze this frame. You can add items manually from Items.",
-        )
-      }
-    } finally {
-      if (mountedRef.current && !controller.signal.aborted) {
-        setCloudFocusBusy(false)
-      }
+    const snapshot = await loadImageFileSnapshot(file)
+    if (!snapshot) {
+      setFocusNotice("Could not read this image file. Please select a valid JPG, PNG, or WebP photo.")
+      return
     }
+
+    await analyzeFrozenSnapshot(snapshot, "upload")
   }
 
   function handleUndo() {
@@ -694,6 +762,11 @@ export function ArHudScanner() {
   }
 
   const canCloudFocus = isOnline && isFirebaseConfigured()
+  const autoScanHint = showAutoScanHint && modelStatus === "ready" && !focusBusy && focusDetections.length === 0
+    ? canCloudFocus
+      ? "Move closer and hold steady, or tap AI Focus for cooked dishes and missed ingredients."
+      : "Move closer and hold steady, or try Focus Scan for missed ingredients."
+    : ""
   const sourceLabel = modelStatus === "ready"
     ? isOnline ? "On-device vision" : "On-device · Offline"
     : modelStatus === "loading" ? "Starting recognition…" : modelStatus === "error" ? "Recognition unavailable" : "Camera live"
@@ -726,6 +799,14 @@ export function ArHudScanner() {
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 h-full w-full"
         />
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/*"
+          onChange={handleUploadImageChange}
+          aria-label="Upload local food photo"
+          className="hidden"
+        />
         {status !== "live" && (
           <div className="relative z-10 grid justify-items-center gap-3 px-6 text-center">
             <ScanLine className="size-12 text-[#78f5b8]/55" aria-hidden="true" />
@@ -733,7 +814,19 @@ export function ArHudScanner() {
               {status === "starting" ? "Waiting for camera access…" : "Ready to scan?"}
             </p>
             {status === "idle" && !error && (
-              <p className="max-w-[25ch] text-sm text-[#b0c5b8]">Start your camera and point it at your ingredients.</p>
+              <p className="max-w-[26ch] text-sm text-[#b0c5b8]">
+                Start your camera or upload a photo from your device to scan ingredients.
+              </p>
+            )}
+            {status === "idle" && (
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="glass-hud inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-semibold text-[#effaf5] transition hover:bg-[#243e32]"
+              >
+                <ImagePlus className="h-4 w-4 text-[#78f5b8]" aria-hidden="true" />
+                Upload Photo
+              </button>
             )}
             {error && <p className="max-w-[32ch] text-sm text-red-300" role="alert">{error}</p>}
           </div>
@@ -743,32 +836,39 @@ export function ArHudScanner() {
             cameraStatus={status}
             confirmed={mealPlan ? matchedPlanCount : confirmedIds.size}
             target={mealPlan?.requiredIngredients.length ?? 0}
-            totalInventoryCount={confirmedItems.length}
+            totalInventoryCount={inventory.length}
+            pendingInventoryCount={inventory.length - confirmedItems.length}
             listItems={hudListItems}
             sourceLabel={sourceLabel}
             cloudFocus={canCloudFocus}
             focusBusy={focusBusy || cloudFocusBusy}
             onToggleListItem={handleToggleHudListItem}
             onShutter={handleShutter}
+            onUploadImage={() => fileInputRef.current?.click()}
             onInventory={() => inventoryDialogRef.current?.showModal()}
             onSettings={() => settingsDialogRef.current?.showModal()}
           />
         )}
         {frozenSnapshot && (
           <FrozenFocusOverlay
+            key={frozenSnapshot.dataUrl}
             snapshot={frozenSnapshot}
+            sourceType={frozenSourceType}
+            cameraLive={status === "live"}
             isScanning={cloudFocusBusy}
             items={cloudFocusItems}
             latencyMs={cloudFocusLatencyMs}
             notice={focusNotice}
             onConfirmSelected={handleConfirmCloudFocusBatch}
             onResumeLive={clearFrozenFocus}
+            onUploadAnother={() => fileInputRef.current?.click()}
           />
         )}
-        {!frozenSnapshot && status === "live" && (focusNotice || modelError || focusDetections.length > 0) && (
+        {!frozenSnapshot && status === "live" && (focusNotice || modelError || autoScanHint || focusDetections.length > 0) && (
           <div className="glass-hud absolute inset-x-3 bottom-30 z-10 mx-auto max-h-[32%] max-w-lg space-y-3 overflow-y-auto rounded-xl p-3">
             {modelError && <p className="text-sm text-amber-200" role="alert">{modelError}</p>}
             {focusNotice && <p className="text-xs font-medium text-[#78f5b8]" role="status">{focusNotice}</p>}
+            {autoScanHint && <p className="text-xs text-[#caddd1]" role="status">{autoScanHint}</p>}
             {focusDetections.length > 0 && (
               <div>
                 <div className="flex items-center justify-between gap-2">

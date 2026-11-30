@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import { Aperture, ArrowLeft, Menu, X } from "lucide-react"
+import { Aperture, Home, Menu, X } from "lucide-react"
 import { ActiveSessionPill } from "@/components/ActiveSessionPill"
 import { GetStartedButton } from "@/components/GetStartedButton"
 
@@ -14,12 +14,12 @@ const LANDING_SECTIONS = [
   { href: "#about", label: "About" },
 ] as const
 
-const APP_STEPS: Record<string, { label: string; back: string }> = {
-  "/plan": { label: "Create a plan", back: "/" },
-  "/scan": { label: "Scan", back: "/plan" },
-  "/adapt": { label: "Adapt", back: "/scan" },
-  "/cook": { label: "Cook", back: "/adapt" },
-}
+const WORKFLOW_STEPS = [
+  { href: "/plan", label: "Plan" },
+  { href: "/scan", label: "Scan" },
+  { href: "/adapt", label: "Adapt" },
+  { href: "/cook", label: "Cook" },
+] as const
 
 export function SiteHeader() {
   const pathname = usePathname()
@@ -34,28 +34,48 @@ export function SiteHeader() {
     return () => window.removeEventListener("keydown", onKeyDown)
   }, [menuOpen])
 
-  const appStep = Object.entries(APP_STEPS).find(([prefix]) =>
-    pathname.startsWith(prefix),
-  )?.[1]
+  const isAppRoute = WORKFLOW_STEPS.some((step) => pathname.startsWith(step.href))
 
-  // App mode header (/plan, /scan, /adapt, /cook) — matches demo AppHeader
-  if (appStep) {
+  // App mode header (/plan, /scan, /adapt, /cook) — direct step navigation + Home
+  if (isAppRoute) {
     return (
       <header className="sticky top-0 z-30 border-b border-[#20352b] bg-[#0c1712]/95 backdrop-blur">
-        <div className="mx-auto grid h-16 max-w-6xl grid-cols-3 items-center gap-2 px-4 sm:px-6">
+        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-2 px-3 sm:px-6">
           <Link
-            href={appStep.back}
-            className="inline-flex items-center gap-1.5 justify-self-start text-sm font-bold text-[#effaf5] hover:text-[#78f5b8]"
+            href="/"
+            aria-label="Back to Home"
+            title="Home"
+            className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-[#254036] bg-[#101d17] px-2.5 text-xs font-bold text-[#effaf5] transition hover:border-[#315442] hover:bg-[#142a20] hover:text-[#78f5b8]"
           >
-            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-            Back
+            <Home className="h-4 w-4 text-[#78f5b8]" aria-hidden="true" />
+            <span className="hidden sm:inline">Home</span>
           </Link>
 
-          <span className="truncate text-center text-sm font-extrabold text-[#effaf5] sm:text-base">
-            {appStep.label}
-          </span>
+          <nav
+            aria-label="Workflow steps"
+            className="hud-scroll flex items-center gap-1 overflow-x-auto rounded-full border border-[#254036] bg-[#101d17] p-1"
+          >
+            {WORKFLOW_STEPS.map((step, index) => {
+              const active = pathname.startsWith(step.href)
+              return (
+                <Link
+                  key={step.href}
+                  href={step.href}
+                  aria-current={active ? "step" : undefined}
+                  className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-extrabold transition sm:px-3.5 sm:text-xs ${
+                    active
+                      ? "bg-[#78f5b8] text-[#092818] shadow-sm"
+                      : "text-[#a1b6ab] hover:bg-[#142a20] hover:text-[#effaf5]"
+                  }`}
+                >
+                  <span className="hidden opacity-70 sm:inline">{index + 1}.</span>
+                  <span>{step.label}</span>
+                </Link>
+              )
+            })}
+          </nav>
 
-          <div className="flex items-center justify-end gap-2">
+          <div className="flex shrink-0 items-center justify-end gap-2">
             {pathname !== "/scan" && <ActiveSessionPill />}
           </div>
         </div>

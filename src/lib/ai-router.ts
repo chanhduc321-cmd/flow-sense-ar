@@ -183,10 +183,11 @@ function buildCompactAdaptationPrompt(
   }
 
   return [
-    "You are a practical culinary assistant adapting a meal plan to the ingredients actually confirmed.",
+    "You are a practical culinary assistant adapting a meal plan strictly to the user's confirmed ingredients.",
     "Rules:",
-    "- If core/primary ingredients are missing and confirmedInventory cannot make a realistic dish, explicitly advise buying the missing essentials instead of forcing an unrealistic dish.",
-    "- If only secondary/supporting ingredients are missing, suggest practical substitutions from confirmedInventory.",
+    "- STRICT: suggestedDishes and substitutions.replacement may ONLY use ingredients listed in confirmedInventory (plus basic water, salt, black pepper, and cooking oil). NEVER include any item from missingIngredients in suggestedDishes or as a replacement.",
+    "- If core/primary ingredients are missing and confirmedInventory cannot make a full meal, suggest only a simple realistic dish made strictly from confirmedInventory (e.g. 'Sauteed Broccoli' if only Broccoli is confirmed) and explicitly advise buying the missing essentials in explanation.",
+    "- If only secondary/supporting ingredients are missing, suggest practical substitutions strictly from confirmedInventory.",
     "Return ONLY valid JSON matching this exact schema without markdown fences:",
     "{",
     '  "suggestedDishes": ["string"],',
@@ -707,10 +708,13 @@ export async function generateInitialPlan(
       ? buildBasicLocalPlanPrompt(input)
       : [
           "You are a culinary planner. Create a practical home-cooked meal plan for the user.",
+          "Rules:",
+          "- Use realistic household quantities and culinary units scaled to the requested servings (e.g. 1-2 tbsp olive oil, 1-2 tsp dried herbs/spices; NEVER cups of oil or whole packs of spice for 2 servings).",
+          "- Keep requiredIngredients and shoppingChecklist consistent with the dishes in menu.",
           "Return ONLY valid JSON matching this exact schema without markdown fences:",
           "{",
           '  "menu": [{ "name": "string", "description": "short recipe summary", "ingredients": ["string"] }],',
-          '  "requiredIngredients": [{ "canonicalName": "lowercase singular", "displayName": "string", "quantity": 1, "unit": "pcs|g|kg|cup|bunch|pack" }],',
+          '  "requiredIngredients": [{ "canonicalName": "lowercase singular", "displayName": "string", "quantity": 1, "unit": "pcs|g|kg|ml|cup|tbsp|tsp|bunch|pack|clove" }],',
           '  "shoppingChecklist": ["string"]',
           "}",
           "Requirements:",
@@ -1010,11 +1014,16 @@ export async function generateFinalCookingPlan(
       ? buildBasicLocalCookPrompt(plan, confirmed, adaptation)
       : [
           "You are a culinary coordinator creating a final cooking execution plan using the user's confirmed ingredients and accepted menu adaptation.",
+          "Rules:",
+          "- Treat confirmedInventory as the ONLY ingredients currently on hand (besides basic water, salt, and black pepper).",
+          "- Every ingredient referenced in finalMenu instructions or timeline that is NOT in confirmedInventory MUST be listed in additionalIngredients with realistic quantity, unit (pcs|g|kg|ml|cup|tbsp|tsp|bunch|pack|clove), and reason (e.g. 'Missing from basket — buy before cooking' or 'Pantry staple'). Never return additionalIngredients: [] if instructions use unconfirmed ingredients.",
+          "- Scale all quantities realistically to servings (e.g. 1-2 tbsp oil, not cups).",
+          "- If acceptedAdaptation mentions ingredients missing from confirmedInventory, either list them clearly in additionalIngredients as items to buy or adjust the recipe strictly to confirmedInventory and explain briefly in notes.",
           "Return ONLY valid JSON matching this exact schema without markdown fences:",
           "{",
           '  "servings": 2,',
           '  "finalMenu": [{ "name": "string", "description": "string", "servings": 2, "instructions": ["step 1", "step 2"] }],',
-          '  "additionalIngredients": [{ "name": "string", "quantity": 1, "unit": "pcs", "reason": "string" }],',
+          '  "additionalIngredients": [{ "name": "string", "quantity": 1, "unit": "pcs|g|kg|ml|cup|tbsp|tsp|bunch|pack|clove", "reason": "string" }],',
           '  "taskDependencies": [{ "task": "string", "dependsOn": ["prior task"], "durationMinutes": 5 }],',
           '  "timeline": [{ "step": 1, "timeRange": "00:00 - 05:00", "action": "string", "dish": "string" }],',
           '  "totalEstimatedMinutes": 30,',

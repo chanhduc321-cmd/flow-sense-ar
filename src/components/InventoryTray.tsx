@@ -16,7 +16,7 @@ type InventoryTrayProps = {
   onReset: () => void
 }
 
-const UNIT_OPTIONS = ["pcs", "g", "kg", "cup", "bunch", "pack"]
+const UNIT_OPTIONS = ["pcs", "g", "kg", "ml", "cup", "tbsp", "tsp", "bunch", "pack", "clove", "bottle"]
 
 export function InventoryTray({
   items,

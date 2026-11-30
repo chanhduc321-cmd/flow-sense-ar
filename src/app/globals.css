@@ -14,6 +14,12 @@
   color: #effaf5;
 }
 
+html,
+body {
+  touch-action: manipulation;
+  overscroll-behavior-y: none;
+}
+
 body {
   min-height: 100dvh;
   background: var(--bg);
@@ -90,4 +96,40 @@ button:focus-visible {
 /* Keep the shutter and settings in the same viewport on the scanner route. */
 main:has(> [data-camera-workspace]) {
   padding-block: 0.75rem;
+}
+
+@keyframes focus-scan-sweep {
+  0% {
+    top: 4%;
+    opacity: 0.25;
+  }
+  15% {
+    opacity: 1;
+  }
+  85% {
+    opacity: 1;
+  }
+  100% {
+    top: 94%;
+    opacity: 0.25;
+  }
+}
+
+.animate-focus-scan {
+  animation: focus-scan-sweep 1.4s ease-in-out infinite alternate;
+}
+
+@keyframes box-pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.animate-box-in {
+  animation: box-pop-in 0.22s ease-out both;
 }

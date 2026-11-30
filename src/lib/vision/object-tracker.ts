@@ -10,8 +10,7 @@ export type TrackedFoodObject = {
   standardServing?: string
   firstSeenAt: number
   lastSeenAt: number
-  lockCandidateSince?: number
-  stableMs: number
+  lockEvidence?: { since: number; lastSeenAt: number; observations: number }
   isLocked: boolean
   isOccluded: boolean
 }
@@ -25,6 +24,7 @@ export type ObjectTrackerOptions = {
 const DEFAULT_IOU_THRESHOLD = 0.35
 const DEFAULT_PERSISTENCE_MS = 300
 const DEFAULT_LOCK_DURATION_MS = 750
+const MIN_LOCK_OBSERVATIONS = 3
 
 export function computeIoU(a: BoundingBox, b: BoundingBox): number {
   if (a.width <= 0 || a.height <= 0 || b.width <= 0 || b.height <= 0) {
@@ -98,10 +98,25 @@ export class ObjectTracker {
 
       const detection = detections[candidate.detectionIndex]
       const prev = activeTracks[candidate.trackIndex]
-      const lockCandidateSince = detection.confidence >= lockConfidence
-        ? prev.lockCandidateSince ?? timestamp
-        : undefined
-      const stableMs = lockCandidateSince === undefined ? 0 : timestamp - lockCandidateSince
+      const isConfident = detection.confidence >= lockConfidence
+      const previousEvidence = prev.lockEvidence
+      // Allow a brief miss or confidence dip. Consecutive confident frames can
+      // arrive further apart when inference is slow, up to a full lock window.
+      const evidenceGap = previousEvidence ? timestamp - previousEvidence.lastSeenAt : Infinity
+      const evidenceWindow = previousEvidence?.lastSeenAt === this.lastUpdateTimestamp
+        ? this.lockDurationMs
+        : this.persistenceMs
+      const recentEvidence = evidenceGap <= evidenceWindow ? previousEvidence : undefined
+      const lockEvidence = isConfident
+        ? {
+            since: recentEvidence?.since ?? timestamp,
+            lastSeenAt: timestamp,
+            observations: (recentEvidence?.observations ?? 0) + 1,
+          }
+        : recentEvidence
+      const hasLockEvidence = isConfident && lockEvidence !== undefined &&
+        lockEvidence.observations >= MIN_LOCK_OBSERVATIONS &&
+        timestamp - lockEvidence.since >= this.lockDurationMs
 
       nextTracks.push({
         trackId: prev.trackId,
@@ -113,9 +128,8 @@ export class ObjectTracker {
         standardServing: detection.standardServing,
         firstSeenAt: prev.firstSeenAt,
         lastSeenAt: timestamp,
-        lockCandidateSince,
-        stableMs,
-        isLocked: prev.isLocked || stableMs >= this.lockDurationMs,
+        lockEvidence,
+        isLocked: prev.isLocked || hasLockEvidence,
         isOccluded: false,
       })
     }
@@ -145,8 +159,9 @@ export class ObjectTracker {
         standardServing: detection.standardServing,
         firstSeenAt: timestamp,
         lastSeenAt: timestamp,
-        lockCandidateSince: detection.confidence >= lockConfidence ? timestamp : undefined,
-        stableMs: 0,
+        lockEvidence: detection.confidence >= lockConfidence
+          ? { since: timestamp, lastSeenAt: timestamp, observations: 1 }
+          : undefined,
         isLocked: false,
         isOccluded: false,
       })

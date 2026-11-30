@@ -1,4 +1,4 @@
-import type { Metadata } from "next"
+import type { Metadata, Viewport } from "next"
 import { Nunito } from "next/font/google"
 import type { ReactNode } from "react"
 import { FloatingInferenceMonitor } from "@/components/InferenceMonitor"
@@ -15,6 +15,14 @@ export const metadata: Metadata = {
   title: "FlowSense AR",
   description:
     "See what you have. Know what to do. Plan → Sense → Adapt → Execute → QC powered by on-device and cloud AI.",
+}
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  maximumScale: 1,
+  userScalable: false,
+  viewportFit: "cover",
 }
 
 export default function RootLayout({ children }: Readonly<{ children: ReactNode }>) {

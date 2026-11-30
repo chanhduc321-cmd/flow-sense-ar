@@ -9,6 +9,7 @@ import {
   ChevronDown,
   ChevronUp,
   Focus,
+  ImagePlus,
   Layers3,
   RefreshCw,
   Settings,
@@ -31,12 +32,14 @@ type ScannerHudChromeProps = {
   confirmed: number
   target: number
   totalInventoryCount: number
+  pendingInventoryCount: number
   listItems: readonly HudListItem[]
   sourceLabel: string
   cloudFocus: boolean
   focusBusy: boolean
   onToggleListItem: (item: HudListItem) => void
   onShutter: () => void
+  onUploadImage: () => void
   onInventory: () => void
   onSettings: () => void
 }
@@ -46,12 +49,14 @@ export function ScannerHudChrome({
   confirmed,
   target,
   totalInventoryCount,
+  pendingInventoryCount,
   listItems,
   sourceLabel,
   cloudFocus,
   focusBusy,
   onToggleListItem,
   onShutter,
+  onUploadImage,
   onInventory,
   onSettings,
 }: ScannerHudChromeProps) {
@@ -85,7 +90,7 @@ export function ScannerHudChrome({
               }`}
             />
             <span className="tabular-nums whitespace-nowrap">
-              {target > 0 ? `${confirmed}/${target} items` : `${totalInventoryCount} items`}
+              {target > 0 ? `${confirmed}/${target} items` : `${totalInventoryCount} ${totalInventoryCount === 1 ? "item" : "items"}`}
             </span>
             {listItems.length > 0 &&
               (listExpanded ? (
@@ -151,14 +156,26 @@ export function ScannerHudChrome({
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={onSettings}
-          aria-label="Camera & detector settings"
-          className="inline-grid h-9 w-9 shrink-0 place-items-center rounded-full border border-white/15 bg-black/40 text-white/90 backdrop-blur-md transition hover:bg-black/55"
-        >
-          <Settings className="h-4 w-4" aria-hidden="true" />
-        </button>
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={onUploadImage}
+            disabled={focusBusy}
+            aria-label="Upload photo for AI Focus Scan"
+            title="Upload photo"
+            className="inline-grid h-9 w-9 place-items-center rounded-full border border-white/15 bg-black/40 text-white/90 backdrop-blur-md transition hover:bg-black/55 disabled:opacity-45"
+          >
+            <ImagePlus className="h-4 w-4 text-[#78f5b8]" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={onSettings}
+            aria-label="Camera & detector settings"
+            className="inline-grid h-9 w-9 place-items-center rounded-full border border-white/15 bg-black/40 text-white/90 backdrop-blur-md transition hover:bg-black/55"
+          >
+            <Settings className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
       </div>
 
       {/* Bottom Snapchat-style dock: Inventory pill · Big Circular Shutter · Done → */}
@@ -166,12 +183,17 @@ export function ScannerHudChrome({
         <button
           type="button"
           onClick={onInventory}
-          className="glass-hud mb-2.5 inline-flex min-h-[42px] items-center gap-1.5 justify-self-start rounded-full px-3.5 py-2 text-xs font-semibold text-[#effaf5] transition hover:bg-[#243e32]"
+          className="glass-hud mb-2.5 inline-flex min-h-[42px] flex-col justify-center justify-self-start rounded-full px-2.5 py-1.5 text-xs font-semibold text-[#effaf5] transition hover:bg-[#243e32] sm:px-3.5"
         >
-          <Layers3 className="h-4 w-4 text-[#78f5b8]" aria-hidden="true" />
-          <span>Inventory</span>
-          <span className="tabular-nums rounded-full bg-[#78f5b8]/20 px-1.5 py-0.5 text-[10px] font-bold text-[#78f5b8]">
-            {totalInventoryCount}
+          <span className="flex items-center gap-1.5">
+            <Layers3 className="h-4 w-4 text-[#78f5b8]" aria-hidden="true" />
+            <span>Inventory</span>
+            <span className="tabular-nums rounded-full bg-[#78f5b8]/20 px-1.5 py-0.5 text-[10px] font-bold text-[#78f5b8]">
+              {totalInventoryCount}
+            </span>
+          </span>
+          <span className="self-center text-[10px] text-[#78f5b8]" aria-live="polite">
+            {pendingInventoryCount > 0 ? `${pendingInventoryCount} to review` : ""}
           </span>
         </button>
 

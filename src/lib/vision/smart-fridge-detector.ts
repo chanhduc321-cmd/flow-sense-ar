@@ -1,6 +1,8 @@
 import type { FoodDetection, FoodDetector } from "./food-detector"
 import { SUPPORTED_FOOD_ITEMS } from "./mediapipe-food-detector"
 
+export const SMART_FRIDGE_LOCK_CONFIDENCE = 0.65
+
 type Box = { index: number; confidence: number; left: number; right: number; top: number; bottom: number }
 type Reply = { labels?: string[]; boxes?: Box[]; error?: string; backend?: string }
 const aliases: Record<string, string> = { "blue berry": "blueberry", stawberry: "strawberry", brinjal: "eggplant", capsicum: "bell pepper", "green chilly": "green chili" }

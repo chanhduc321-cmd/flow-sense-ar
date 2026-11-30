@@ -2,7 +2,7 @@
 
 Run `npm ci`, `npm run setup:vision`, `npm run build`, then `npm start -- -p 3005`. Open `/scan` for Smart Fridge or `/scan?detector=lite0` for the baseline. Camera access from a phone requires HTTPS.
 
-The worker uses the author's 0.65 confidence threshold, per-class NMS at IoU 0.45 and a maximum of eight boxes. Both scanners feed the same tracker. The latency readout excludes the first completed inference and covers the latest 300 samples at most.
+The worker previews candidates from 0.45 confidence with per-class NMS at IoU 0.45 and a maximum of eight boxes. Smart Fridge uses the author's 0.65 threshold for inventory collection, requiring at least three qualifying observations over a 750 ms lock window. Both scanners feed the same tracker. The latency readout excludes the first completed inference and covers the latest 300 samples at most.
 
 Weights and labels are pinned to revision efd07f21962e1a1d9d21b102ab870e1fa2f88980. The author lists the model under AGPL-3.0 and attributes the training data to the fridge food images v14 dataset under CC BY 4.0. [Model card and license](https://huggingface.co/BeimingJingli/smart-fridge-yolo11n)
 
