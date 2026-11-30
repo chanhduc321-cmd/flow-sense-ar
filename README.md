@@ -4,7 +4,9 @@
 
 **GitHub:** https://github.com/chanhduc321-cmd/flow-sense-ar
 
-**Demo** : [flow-sense-ar.vercel.app](https://flow-sense-ar.vercel.app/)
+**Live Demo:** [flow-sense-ar.vercel.app](https://flow-sense-ar.vercel.app/)
+
+**Video Demo (YouTube):** [Watch 2:10 Hybrid AI Online/Offline Demo](https://www.youtube.com/watch?v=Ap2MWHp73tY)
 
 FlowSense AR is a Progressive Web App that unites **Firebase AI Logic** (Gemini Cloud + On-Device Gemini Nano), **Firebase App Check**, and **real-time edge computer vision** into one seamless, offline-resilient closed-loop workflow:
 
@@ -166,7 +168,7 @@ flow-sense-ar/
 │   ├── icon.svg                             # PWA app icon
 │   └── scenes/counter-wide.webp             # Hero preview scene
 ├── scripts/setup-vision.mjs                 # Fetches ONNX + MediaPipe binaries locally
-└── docs/                                    # Master spec, source structure, milestone & release checklists
+└── docs/                                    # Master spec, source structure, AI prompts & release checklist
 ```
 
 ---
@@ -207,8 +209,8 @@ FlowSense AR source code is released under the [MIT License](LICENSE).
 
 - [Master Specification](docs/master-specification.md)
 - [Source Structure](docs/source-structure.md)
-- [Milestone Checklists](docs/task/README.md)
-- [Devpost Draft](docs/improve/devpost.md)
+- [AI Prompts](docs/ai-prompts.md)
+- [Smart Fridge YOLO11n Trial](docs/smart-fridge-trial.md)
 
 ---
 
