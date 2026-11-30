@@ -1,5 +1,9 @@
 # FlowSense AR — Devpost Submission Draft (#BuildHybridAI 2026)
 
+- **Live Demo:** https://flow-sense-ar.vercel.app
+- **GitHub:** https://github.com/chanhduc321-cmd/flow-sense-ar
+- **Video Demo (YouTube):** https://www.youtube.com/watch?v=Ap2MWHp73tY
+
 ## Tagline (≤ 60 chars)
 **See what you have. Know what to do. Offline-first Hybrid AI.**
 

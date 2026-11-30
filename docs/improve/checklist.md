@@ -27,8 +27,8 @@
 
 - [x] **T1** — Verify Nano offline thật: bật flag, tắt WiFi, chạy Adapt → Nano trả kết quả *(Done — đã verify)*
 - [x] **T2** — Dry run end-to-end: `Plan → Scan → Adapt → Cook` không bị bug, không stuck *(Done — đã manual test full flow)*
-- [ ] **T3** — Deploy lên Vercel hoặc Firebase Hosting (HTTPS bắt buộc cho camera API)
-- [ ] **T4** — Record video demo ≤3 phút: cover online flow + tắt WiFi → Nano vẫn chạy
+- [x] **T3** — Deploy lên Vercel hoặc Firebase Hosting (HTTPS bắt buộc cho camera API) *(Done — `https://flow-sense-ar.vercel.app`)*
+- [x] **T4** — Record video demo ≤3 phút: cover online flow + tắt WiFi → Nano vẫn chạy *(Done — `https://www.youtube.com/watch?v=Ap2MWHp73tY`, 2:10)*
 - [ ] **T5** — Submit Devpost trước 01/12 05:00 SA
 
 ---

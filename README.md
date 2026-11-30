@@ -4,7 +4,9 @@
 
 **GitHub:** https://github.com/chanhduc321-cmd/flow-sense-ar
 
-**Demo** : [flow-sense-ar.vercel.app](https://flow-sense-ar.vercel.app/)
+**Live Demo:** [flow-sense-ar.vercel.app](https://flow-sense-ar.vercel.app/)
+
+**Video Demo (YouTube):** [Watch 2:10 Hybrid AI Online/Offline Demo](https://www.youtube.com/watch?v=Ap2MWHp73tY)
 
 FlowSense AR is a Progressive Web App that unites **Firebase AI Logic** (Gemini Cloud + On-Device Gemini Nano), **Firebase App Check**, and **real-time edge computer vision** into one seamless, offline-resilient closed-loop workflow:
 
