@@ -76,11 +76,12 @@ export const LOCAL_COOK_RESPONSE_SCHEMA = {
 export function buildBasicLocalPlanPrompt(input: PlanGenerationInput): string {
   const pref = input.preferences?.trim()
   return [
-    "Create 1 simple home-cooked main dish with 4-5 key ingredients using realistic quantities (e.g. 1-2 tbsp oil, not cups).",
-    "Keep descriptions under 10 words. If preferences are unclear, ignore them and make a balanced everyday meal.",
+    "Create a practical home-cooked meal plan that strictly follows the user's Preferences (include every dish or ingredient they request).",
+    "If Preferences are empty or unclear, create a balanced 2-dish everyday meal.",
+    "Use realistic household quantities (e.g. 1-2 tbsp oil, 1-2 tsp spices, never cups of oil) and keep each description concise (under 12 words).",
     `Servings: ${input.servings}`,
     `PrepTime: ${input.prepTimeMinutes ?? 25} min`,
-    `Preferences: ${pref || "Simple everyday meal"}`,
+    `Preferences: ${pref || "Balanced 2-dish everyday meal"}`,
   ].join("\n")
 }
 
