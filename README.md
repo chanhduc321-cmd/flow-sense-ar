@@ -168,7 +168,7 @@ flow-sense-ar/
 │   ├── icon.svg                             # PWA app icon
 │   └── scenes/counter-wide.webp             # Hero preview scene
 ├── scripts/setup-vision.mjs                 # Fetches ONNX + MediaPipe binaries locally
-└── docs/                                    # Master spec, source structure, milestone & release checklists
+└── docs/                                    # Master spec, source structure, AI prompts & release checklist
 ```
 
 ---
@@ -209,8 +209,8 @@ FlowSense AR source code is released under the [MIT License](LICENSE).
 
 - [Master Specification](docs/master-specification.md)
 - [Source Structure](docs/source-structure.md)
-- [Milestone Checklists](docs/task/README.md)
-- [Devpost Draft](docs/improve/devpost.md)
+- [AI Prompts](docs/ai-prompts.md)
+- [Smart Fridge YOLO11n Trial](docs/smart-fridge-trial.md)
 
 ---
 
