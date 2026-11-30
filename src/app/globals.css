@@ -14,6 +14,12 @@
   color: #effaf5;
 }
 
+html,
+body {
+  touch-action: manipulation;
+  overscroll-behavior-y: none;
+}
+
 body {
   min-height: 100dvh;
   background: var(--bg);

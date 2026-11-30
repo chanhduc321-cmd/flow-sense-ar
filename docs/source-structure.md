@@ -57,8 +57,8 @@ The [master specification](master-specification.md) defines product behavior and
 
 | Path | Responsibility |
 | --- | --- |
-| [`public/sw.js`](../public/sw.js) | Service Worker (`flowsense-ar-v4`) precaching all 5 app routes + their `/_next/static/` chunks, Smart Fridge ONNX, MediaPipe WASM/models, and local images. |
-| [`public/fridge-detector.mjs`](../public/fridge-detector.mjs) | Dedicated Web Worker running Smart Fridge YOLO11n (`model.onnx`, `0.62` confidence threshold, IoU `0.45` NMS) via ONNX Runtime WebGPU/WASM. |
+| [`public/sw.js`](../public/sw.js) | Service Worker (`flowsense-ar-v7`) precaching all 5 app routes + their `/_next/static/` chunks & CSS fonts, isolating RSC payloads from HTML routes, plus Smart Fridge ONNX, MediaPipe WASM/models, and local images. |
+| [`public/fridge-detector.mjs`](../public/fridge-detector.mjs) | Dedicated Web Worker running Smart Fridge YOLO11n (`model.onnx`, `0.45` preview confidence, IoU `0.45` NMS) via ONNX Runtime WebGPU/WASM. The tracker uses `0.65` confidence to lock. |
 | [`public/icon.svg`](../public/icon.svg) & [`public/scenes/counter-wide.webp`](../public/scenes/counter-wide.webp) | PWA brand icon and hero preview scene image. |
 | [`scripts/setup-vision.mjs`](../scripts/setup-vision.mjs) | Downloads Smart Fridge ONNX + MediaPipe `.tflite` models and copies WASM binaries into `public/fridge/` and `public/mediapipe/` (gitignored). |
 | [`next.config.ts`](../next.config.ts) & [`eslint.config.mjs`](../eslint.config.mjs) | Next.js config (`allowedDevOrigins` for ngrok) and ESLint v9 flat config (ignoring `.next`, `public/mediapipe`, `public/fridge`, `demo`). |
@@ -69,3 +69,56 @@ The [master specification](master-specification.md) defines product behavior and
 - **Vision Stack:** `FoodDetector` returns per-frame detections (`SmartFridgeDetector` or `MediaPipeFoodDetector`); `ObjectTracker` owns temporary visual track IDs; `overlay.ts` maps coordinates; `cloud-focus-scan.ts` handles on-demand multimodal snapshots.
 - **Inventory & Session:** `inventory-store.ts` owns canonical ingredient IDs and confirmed quantities; `indexed-db.ts` persists User Profile, active `#PlanID`, and workflow state across reloads.
 - **Hybrid AI Orchestration:** `context-evaluator.ts` computes pure 3-tier routing decisions and complexity scores; `ai-router.ts` executes Firebase AI Logic calls with `ai-rate-limiter.ts` protection and emits real telemetry/routing events.
+
+## End-to-End Flow & AI Focus Scan Pipeline
+
+The app header (`SiteHeader.tsx`) provides a Home link and direct 4-step navigation (`1. Plan · 2. Scan · 3. Adapt · 4. Cook`) so users can jump between phases without stepping backward sequentially.
+
+```mermaid
+flowchart TD
+  Start(["Home /"]) --> Header["App Header: Home + Stepper (1.Plan · 2.Scan · 3.Adapt · 4.Cook)"]
+
+  subgraph P1["1. Plan (/plan)"]
+    PlanForm["Servings, prep time, budget, preferences"] --> PlanEval["Context Evaluator (0-100)"]
+    PlanEval -->|"Text: Nano / Hybrid"| PlanAI["Generate Meal Plan + Required Ingredients"]
+  end
+
+  subgraph P2["2. Sense / Scan (/scan)"]
+    ScanEntry{"Image source"}
+    ScanEntry -->|"Live Camera"| LiveCam["Camera Live (YOLO11n / MediaPipe Lite0)"]
+    LiveCam -->|"AI Focus Shutter"| CaptureCam["Capture 1 video frame"]
+    ScanEntry -->|"Upload Photo (Local)"| UploadImg["Read & resize local image (max 960px JPEG)"]
+
+    CaptureCam --> Phase1["Phase 1: Captured (Show image)"]
+    UploadImg --> Phase1
+    Phase1 -->|"~320ms"| Phase2["Phase 2: Scanning (Laser sweep + Gemini Cloud)"]
+    Phase2 -->|"Done & >= 850ms"| Phase3["Phase 3: Detected (box2d overlays + Review Dock)"]
+    Phase3 -->|"Select & adjust quantities"| SaveInv["Save Inventory (IndexedDB)"]
+
+    LiveCam -->|"Offline / Local Focus"| LocalDetect["MediaPipe Lite2 / YOLO11n On-device"]
+    LocalDetect --> SaveInv
+  end
+
+  subgraph P3["3. Adapt (/adapt)"]
+    LoadInv["Compare Meal Plan vs Inventory"] --> AdaptEval["Context Evaluator (PREFER_ON_DEVICE)"]
+    AdaptEval -->|"Prefer Gemini Nano (Text)"| AdaptAI["Suggest substitutions & pantry coverage"]
+    AdaptEval -->|"Offline / Cloud Fallback"| AdaptAI
+  end
+
+  subgraph P4["4. Execute & QC (/cook)"]
+    CookEval["Context Evaluator"] --> CookAI["Generate step-by-step cooking guide"]
+    CookAI --> Checklist["Interactive step checklist + Session History"]
+    Checklist --> Done(["Finish Cooking (Congratulation Modal)"])
+  end
+
+  Header --> P1
+  PlanAI --> P2
+  SaveInv --> P3
+  AdaptAI --> P4
+```
+
+### Ephemeral Image Handling (No Firebase Storage)
+
+- **In-flight inference only:** `runCloudFocusScan()` resizes the frame or uploaded image to at most `960px` wide (JPEG, `0.82` quality) and sends it as `inlineData` in `model.generateContent()` via Firebase AI Logic (`ONLY_IN_CLOUD`).
+- **No cloud persistence:** Images are never uploaded to Firebase Storage or saved in Firestore.
+- **Client lifecycle:** `frozenSnapshot` lives only in React state inside `ArHudScanner.tsx` while `FrozenFocusOverlay` is open and is cleared on `clearFrozenFocus()`. Only confirmed text inventory items (`name`, `quantity`, `unit`) are persisted in IndexedDB (`nutrisight-ar`).
