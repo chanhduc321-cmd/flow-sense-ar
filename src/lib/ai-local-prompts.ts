@@ -9,13 +9,75 @@ import {
   type PlanGenerationInput,
 } from "@/lib/types/meal-workflow"
 
+export const LOCAL_PLAN_RESPONSE_SCHEMA = {
+  type: "object",
+  properties: {
+    menu: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          name: { type: "string" },
+          description: { type: "string" },
+          ingredients: { type: "array", items: { type: "string" } },
+        },
+        required: ["name", "description", "ingredients"],
+      },
+    },
+    requiredIngredients: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          displayName: { type: "string" },
+          quantity: { type: "number" },
+          unit: { type: "string" },
+        },
+        required: ["displayName", "quantity", "unit"],
+      },
+    },
+  },
+  required: ["menu", "requiredIngredients"],
+} as const
+
+export const LOCAL_COOK_RESPONSE_SCHEMA = {
+  type: "object",
+  properties: {
+    finalMenu: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          name: { type: "string" },
+          description: { type: "string" },
+          instructions: { type: "array", items: { type: "string" } },
+        },
+        required: ["name", "description", "instructions"],
+      },
+    },
+    timeline: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          step: { type: "number" },
+          timeRange: { type: "string" },
+          action: { type: "string" },
+        },
+        required: ["step", "timeRange", "action"],
+      },
+    },
+    totalEstimatedMinutes: { type: "number" },
+    notes: { type: "string" },
+  },
+  required: ["finalMenu", "timeline", "totalEstimatedMinutes", "notes"],
+} as const
+
 export function buildBasicLocalPlanPrompt(input: PlanGenerationInput): string {
   const pref = input.preferences?.trim()
   return [
-    "Create a simple home meal plan with 2 dishes using realistic household quantities (e.g. 1-2 tbsp oil, not cups).",
-    "If preferences are unclear or empty, ignore them and create a balanced everyday meal.",
-    "Return ONLY raw JSON (no prose, no markdown fences):",
-    '{"menu":[{"name":"string","description":"short summary","ingredients":["string"]}],"requiredIngredients":[{"canonicalName":"lowercase","displayName":"string","quantity":1,"unit":"pcs|g|kg|ml|cup|tbsp|tsp|bunch|pack|clove"}]}',
+    "Create 1 simple home-cooked main dish with 4-5 key ingredients using realistic quantities (e.g. 1-2 tbsp oil, not cups).",
+    "Keep descriptions under 10 words. If preferences are unclear, ignore them and make a balanced everyday meal.",
     `Servings: ${input.servings}`,
     `PrepTime: ${input.prepTimeMinutes ?? 25} min`,
     `Preferences: ${pref || "Simple everyday meal"}`,
@@ -36,9 +98,7 @@ export function buildBasicLocalCookPrompt(
   )
 
   return [
-    "Create a concise step-by-step cooking draft using ONLY the confirmed Inventory (plus basic water, salt, pepper, oil). If any ingredient for the dish is not in Inventory, mention it clearly in notes.",
-    "Return ONLY raw JSON (no prose, no markdown fences):",
-    '{"finalMenu":[{"name":"string","description":"short","servings":2,"instructions":["step 1","step 2"]}],"timeline":[{"step":1,"timeRange":"0-10m","action":"string","dish":"string"}],"totalEstimatedMinutes":25,"notes":"short tip"}',
+    "Create a concise 3-4 step cooking draft using ONLY the confirmed Inventory (plus water, salt, pepper, oil). If any ingredient for the dish is not in Inventory, mention it briefly in notes.",
     `Dishes: ${dishes.join(", ")}`,
     `Inventory: ${pantry.length > 0 ? pantry.join(", ") : "Standard pantry staples"}`,
     `Servings: ${plan.servings}`,

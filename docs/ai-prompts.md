@@ -56,14 +56,12 @@ Requirements:
 
 ### 1b. PLAN — Offline Basic Local Draft (`buildBasicLocalPlanPrompt`)
 
-- **File:** [`src/lib/ai-local-prompts.ts`](../src/lib/ai-local-prompts.ts) (`buildBasicLocalPlanPrompt`)
-- **Mode:** `InferenceMode.ONLY_ON_DEVICE` (Gemini Nano — compact token budget)
+- **File:** [`src/lib/ai-local-prompts.ts`](../src/lib/ai-local-prompts.ts) (`buildBasicLocalPlanPrompt` + `LOCAL_PLAN_RESPONSE_SCHEMA`)
+- **Mode:** `InferenceMode.ONLY_ON_DEVICE` (Gemini Nano with `onDeviceParams.promptOptions.responseConstraint` JSON Schema constrained decoding for fast, guaranteed-valid JSON)
 
 ```text
-Create a simple home meal plan with 2 dishes using realistic household quantities (e.g. 1-2 tbsp oil, not cups).
-If preferences are unclear or empty, ignore them and create a balanced everyday meal.
-Return ONLY raw JSON (no prose, no markdown fences):
-{"menu":[{"name":"string","description":"short summary","ingredients":["string"]}],"requiredIngredients":[{"canonicalName":"lowercase","displayName":"string","quantity":1,"unit":"pcs|g|kg|ml|cup|tbsp|tsp|bunch|pack|clove"}]}
+Create 1 simple home-cooked main dish with 4-5 key ingredients using realistic quantities (e.g. 1-2 tbsp oil, not cups).
+Keep descriptions under 10 words. If preferences are unclear, ignore them and make a balanced everyday meal.
 Servings: <servings>
 PrepTime: <prepTimeMinutes> min
 Preferences: <preferences>
@@ -151,13 +149,11 @@ Context:
 
 ### 4b. COOK — Offline Basic Local Draft (`buildBasicLocalCookPrompt`)
 
-- **File:** [`src/lib/ai-local-prompts.ts`](../src/lib/ai-local-prompts.ts) (`buildBasicLocalCookPrompt`)
-- **Mode:** `InferenceMode.ONLY_ON_DEVICE` (Gemini Nano — compact token budget)
+- **File:** [`src/lib/ai-local-prompts.ts`](../src/lib/ai-local-prompts.ts) (`buildBasicLocalCookPrompt` + `LOCAL_COOK_RESPONSE_SCHEMA`)
+- **Mode:** `InferenceMode.ONLY_ON_DEVICE` (Gemini Nano with `onDeviceParams.promptOptions.responseConstraint` JSON Schema)
 
 ```text
-Create a concise step-by-step cooking draft using ONLY the confirmed Inventory (plus basic water, salt, pepper, oil). If any ingredient for the dish is not in Inventory, mention it clearly in notes.
-Return ONLY raw JSON (no prose, no markdown fences):
-{"finalMenu":[{"name":"string","description":"short","servings":2,"instructions":["step 1","step 2"]}],"timeline":[{"step":1,"timeRange":"0-10m","action":"string","dish":"string"}],"totalEstimatedMinutes":25,"notes":"short tip"}
+Create a concise 3-4 step cooking draft using ONLY the confirmed Inventory (plus water, salt, pepper, oil). If any ingredient for the dish is not in Inventory, mention it briefly in notes.
 Dishes: <dishes>
 Inventory: <confirmedInventory>
 Servings: <servings>
