@@ -1,10 +1,10 @@
-const CACHE_NAME = "flowsense-ar-v4"
+const CACHE_NAME = "flowsense-ar-v5"
 
 const APP_ROUTES = ["/", "/plan", "/scan", "/adapt", "/cook"]
 
 const PRECACHE_URLS = [
   ...APP_ROUTES,
-  "/scan?detector=lite0",
+  "/manifest.webmanifest",
   "/icon.svg",
   "/scenes/counter-wide.webp",
   "/fridge-detector.mjs",
@@ -21,27 +21,35 @@ const PRECACHE_URLS = [
   "/mediapipe/wasm/vision_wasm_module_internal.wasm",
 ]
 
+async function cacheUrlsResilient(cache, urls) {
+  await Promise.allSettled(
+    urls.map(async (url) => {
+      const response = await fetch(url, { cache: "reload" })
+      if (response.ok) {
+        await cache.put(url, response)
+      }
+    }),
+  )
+}
+
 self.addEventListener("install", (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
       .then(async (cache) => {
-        await cache.addAll(PRECACHE_URLS)
+        await cacheUrlsResilient(cache, PRECACHE_URLS)
         const chunks = new Set()
         for (const route of APP_ROUTES) {
           const cachedRoute = await cache.match(route)
           if (!cachedRoute) continue
           const html = await cachedRoute.text()
-          for (const match of html.matchAll(/(?:src|href)="(\/_next\/static\/[^"]+\.(?:js|css))"/g)) {
+          for (const match of html.matchAll(/(?:src|href)="(\/_next\/static\/[^"]+\.(?:js|css|woff2))"/g)) {
             chunks.add(match[1])
           }
         }
         if (chunks.size > 0) {
-          await cache.addAll([...chunks])
+          await cacheUrlsResilient(cache, [...chunks])
         }
-      })
-      .catch(() => {
-        // Ignore individual precache failures in dev mode.
       })
       .finally(() => self.skipWaiting()),
   )
@@ -60,6 +68,17 @@ self.addEventListener("activate", (event) => {
   )
 })
 
+function isImmutableAsset(pathname) {
+  return (
+    pathname.startsWith("/fridge/") ||
+    pathname.startsWith("/mediapipe/") ||
+    pathname.startsWith("/_next/static/") ||
+    pathname.startsWith("/scenes/") ||
+    pathname === "/fridge-detector.mjs" ||
+    pathname === "/icon.svg"
+  )
+}
+
 self.addEventListener("fetch", (event) => {
   const { request } = event
   if (request.method !== "GET") return
@@ -67,24 +86,25 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url)
   if (url.origin !== self.location.origin) return
 
-  // Cache-first for local Smart Fridge ONNX, MediaPipe models, and WASM binaries.
-  if (url.pathname.startsWith("/fridge/") || url.pathname.startsWith("/mediapipe/")) {
+  // Cache-first for binary models, WASM, worker, images, and hashed Next.js static chunks.
+  if (isImmutableAsset(url.pathname)) {
     event.respondWith(
-      caches.match(request).then((cached) => {
+      caches.match(request).then(async (cached) => {
         if (cached) return cached
-        return fetch(request).then((response) => {
-          if (response.ok) {
-            const copy = response.clone()
-            void caches.open(CACHE_NAME).then((cache) => cache.put(request, copy))
-          }
-          return response
-        })
+        const byPath = await caches.match(url.pathname)
+        if (byPath) return byPath
+        const response = await fetch(request)
+        if (response.ok) {
+          const copy = response.clone()
+          void caches.open(CACHE_NAME).then((cache) => cache.put(request, copy))
+        }
+        return response
       }),
     )
     return
   }
 
-  // Network-first with cache fallback for app routes and local assets.
+  // Network-first with resilient pathname fallback for HTML routes and RSC payloads.
   event.respondWith(
     fetch(request)
       .then((response) => {
@@ -97,6 +117,8 @@ self.addEventListener("fetch", (event) => {
       .catch(async () => {
         const cached = await caches.match(request)
         if (cached) return cached
+        const byPath = await caches.match(url.pathname)
+        if (byPath) return byPath
         if (request.mode === "navigate") {
           const fallback = await caches.match("/")
           if (fallback) return fallback

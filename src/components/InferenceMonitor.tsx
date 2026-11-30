@@ -59,9 +59,10 @@ export function InferenceMonitor({ embedded = false }: { embedded?: boolean }) {
       try {
         await navigator.serviceWorker.register("/sw.js")
         if ("caches" in window) {
+          const hasYolo = await caches.match("/fridge/model.onnx")
           const hasModel = await caches.match("/mediapipe/efficientdet_lite0.tflite")
           const hasWasm = await caches.match("/mediapipe/wasm/vision_wasm_internal.wasm")
-          if (active) setOfflineReady(Boolean(hasModel && hasWasm))
+          if (active) setOfflineReady(Boolean(hasYolo && hasModel && hasWasm))
         }
       } catch {
         // Ignore service worker registration errors in unsupported contexts.
