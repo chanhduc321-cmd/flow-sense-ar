@@ -3,18 +3,22 @@ import {
   generateReadablePlanId,
   type CookingPlan,
   type MealPlan,
+  type MealPlanDish,
+  type MealPlanIngredient,
   type MenuAdaptation,
   type PlanGenerationInput,
 } from "@/lib/types/meal-workflow"
 
 export function buildBasicLocalPlanPrompt(input: PlanGenerationInput): string {
+  const pref = input.preferences?.trim()
   return [
     "Create a simple home meal plan with 2 dishes using realistic household quantities (e.g. 1-2 tbsp oil, not cups).",
-    "Return ONLY valid JSON without markdown:",
+    "If preferences are unclear or empty, ignore them and create a balanced everyday meal.",
+    "Return ONLY raw JSON (no prose, no markdown fences):",
     '{"menu":[{"name":"string","description":"short summary","ingredients":["string"]}],"requiredIngredients":[{"canonicalName":"lowercase","displayName":"string","quantity":1,"unit":"pcs|g|kg|ml|cup|tbsp|tsp|bunch|pack|clove"}]}',
     `Servings: ${input.servings}`,
     `PrepTime: ${input.prepTimeMinutes ?? 25} min`,
-    `Preferences: ${input.preferences?.trim() || "Simple everyday meal"}`,
+    `Preferences: ${pref || "Simple everyday meal"}`,
   ].join("\n")
 }
 
@@ -33,7 +37,7 @@ export function buildBasicLocalCookPrompt(
 
   return [
     "Create a concise step-by-step cooking draft using ONLY the confirmed Inventory (plus basic water, salt, pepper, oil). If any ingredient for the dish is not in Inventory, mention it clearly in notes.",
-    "Return ONLY valid JSON without markdown:",
+    "Return ONLY raw JSON (no prose, no markdown fences):",
     '{"finalMenu":[{"name":"string","description":"short","servings":2,"instructions":["step 1","step 2"]}],"timeline":[{"step":1,"timeRange":"0-10m","action":"string","dish":"string"}],"totalEstimatedMinutes":25,"notes":"short tip"}',
     `Dishes: ${dishes.join(", ")}`,
     `Inventory: ${pantry.length > 0 ? pantry.join(", ") : "Standard pantry staples"}`,
@@ -41,17 +45,120 @@ export function buildBasicLocalCookPrompt(
   ].join("\n")
 }
 
-function tryExtractJson(rawText: string): Record<string, unknown> | null {
-  const trimmed = rawText.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "")
-  const start = trimmed.indexOf("{")
-  const end = trimmed.lastIndexOf("}")
-  if (start === -1 || end === -1 || end <= start) return null
-  try {
-    const parsed: unknown = JSON.parse(trimmed.slice(start, end + 1))
-    return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null
-  } catch {
-    return null
+function repairTruncatedJson(candidate: string): string {
+  let repaired = candidate.replace(/,\s*([}\]])/g, "$1").trim()
+  const stack: string[] = []
+  let inString = false
+  let escaped = false
+
+  for (let i = 0; i < repaired.length; i += 1) {
+    const ch = repaired[i]
+    if (escaped) {
+      escaped = false
+      continue
+    }
+    if (ch === "\\" && inString) {
+      escaped = true
+      continue
+    }
+    if (ch === '"') {
+      inString = !inString
+      continue
+    }
+    if (inString) continue
+    if (ch === "{") stack.push("}")
+    else if (ch === "[") stack.push("]")
+    else if ((ch === "}" || ch === "]") && stack[stack.length - 1] === ch) {
+      stack.pop()
+    }
   }
+
+  if (inString) repaired += '"'
+  repaired = repaired.replace(/,\s*$/, "")
+  while (stack.length > 0) {
+    repaired += stack.pop()
+  }
+  return repaired.replace(/,\s*([}\]])/g, "$1")
+}
+
+function tryExtractJson(rawText: string): Record<string, unknown> | null {
+  const fenced = rawText.match(/```(?:json)?\s*([\s\S]*?)```/i)
+  const source = (fenced?.[1] ?? rawText).trim()
+
+  const firstObj = source.indexOf("{")
+  const firstArr = source.indexOf("[")
+  const isArrayFirst = firstArr !== -1 && (firstObj === -1 || firstArr < firstObj)
+  const start = isArrayFirst ? firstArr : firstObj
+  if (start === -1) return null
+
+  const end = isArrayFirst ? source.lastIndexOf("]") : source.lastIndexOf("}")
+  const slice = end > start ? source.slice(start, end + 1) : source.slice(start)
+
+  for (const attempt of [slice, slice.replace(/,\s*([}\]])/g, "$1"), repairTruncatedJson(slice)]) {
+    try {
+      const parsed: unknown = JSON.parse(attempt)
+      if (Array.isArray(parsed)) {
+        return { menu: parsed, finalMenu: parsed }
+      }
+      if (parsed && typeof parsed === "object") {
+        return parsed as Record<string, unknown>
+      }
+    } catch {
+      // Try next repair strategy.
+    }
+  }
+
+  return null
+}
+
+function parsePositiveNumber(value: unknown, fallback: number): number {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) return value
+  if (typeof value === "string") {
+    const parsed = Number.parseFloat(value)
+    if (Number.isFinite(parsed) && parsed > 0) return parsed
+  }
+  return fallback
+}
+
+function parseDishesFromPlainText(rawText: string): MealPlanDish[] {
+  const dishes: MealPlanDish[] = []
+  const lines = rawText
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+
+  for (const line of lines) {
+    const bulletMatch = line.match(/^(?:\d+[.)]|[-*•])\s+(.+)$/)
+    if (!bulletMatch) continue
+    const cleaned = bulletMatch[1]
+      .replace(/\*\*/g, "")
+      .replace(/^Dish\s*\d*\s*:\s*/i, "")
+      .trim()
+    if (cleaned.length < 3 || cleaned.length > 140) continue
+    const [rawName, ...rest] = cleaned.split(/\s+[-–:]\s+/)
+    const name = rawName.trim()
+    if (!name || /^(ingredients?|shopping|servings?|prep\s*time|notes?)$/i.test(name)) continue
+    dishes.push({
+      name,
+      description: rest.join(" — ").trim() || "Generated offline with Gemini Nano.",
+      ingredients: [],
+    })
+    if (dishes.length >= 3) break
+  }
+
+  return dishes
+}
+
+function extractRawArray(
+  record: Record<string, unknown> | null,
+  keys: readonly string[],
+): unknown[] {
+  if (!record) return []
+  for (const key of keys) {
+    const value = record[key]
+    if (Array.isArray(value) && value.length > 0) return value
+  }
+  return []
 }
 
 export function parseBasicLocalPlanFallback(
@@ -59,63 +166,101 @@ export function parseBasicLocalPlanFallback(
   input: PlanGenerationInput,
 ): MealPlan {
   const record = tryExtractJson(rawText)
-  const rawMenu = Array.isArray(record?.menu) ? record.menu : []
-  const menu = rawMenu
-    .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === "object"))
-    .map((entry) => ({
-      name: typeof entry.name === "string" && entry.name.trim() ? entry.name.trim() : "Simple Local Dish",
-      description:
-        typeof entry.description === "string" && entry.description.trim()
-          ? entry.description.trim()
-          : "Generated offline with Gemini Nano.",
-      ingredients: Array.isArray(entry.ingredients)
-        ? entry.ingredients.filter((v): v is string => typeof v === "string" && v.trim().length > 0)
-        : [],
-    }))
+  const rawMenu = extractRawArray(record, ["menu", "dishes", "meals", "recipes", "mealPlan"])
+  const parsedMenu: MealPlanDish[] = rawMenu
+    .map((entry): MealPlanDish | null => {
+      if (typeof entry === "string" && entry.trim()) {
+        return {
+          name: entry.trim(),
+          description: "Generated offline with Gemini Nano.",
+          ingredients: [],
+        }
+      }
+      if (!entry || typeof entry !== "object") return null
+      const obj = entry as Record<string, unknown>
+      const rawName =
+        (typeof obj.name === "string" && obj.name.trim()) ||
+        (typeof obj.title === "string" && obj.title.trim()) ||
+        (typeof obj.dish === "string" && obj.dish.trim()) ||
+        ""
+      if (!rawName) return null
+      const description =
+        (typeof obj.description === "string" && obj.description.trim()) ||
+        (typeof obj.summary === "string" && obj.summary.trim()) ||
+        "Generated offline with Gemini Nano."
+      const ingredients = Array.isArray(obj.ingredients)
+        ? obj.ingredients.filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+        : []
+      return { name: rawName, description, ingredients }
+    })
+    .filter((dish): dish is MealPlanDish => dish !== null)
     .slice(0, 4)
 
-  const rawIngs = Array.isArray(record?.requiredIngredients) ? record.requiredIngredients : []
+  const menu = parsedMenu.length > 0 ? parsedMenu : parseDishesFromPlainText(rawText)
+
+  if (menu.length === 0) {
+    throw new Error(
+      "On-device Nano could not build a structured draft from those preferences. Try clearer notes or retry.",
+    )
+  }
+
+  const rawIngs = extractRawArray(record, [
+    "requiredIngredients",
+    "ingredients",
+    "shoppingList",
+    "shoppingChecklist",
+  ])
   const seen = new Set<string>()
-  const requiredIngredients = rawIngs
-    .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === "object"))
-    .map((entry) => {
+  const requiredIngredients: MealPlanIngredient[] = rawIngs
+    .map((entry): MealPlanIngredient | null => {
+      if (typeof entry === "string" && entry.trim()) {
+        const displayName = entry.trim()
+        const canonicalName = normalizeCanonicalName(displayName)
+        return canonicalName ? { canonicalName, displayName, quantity: 1, unit: "pcs" } : null
+      }
+      if (!entry || typeof entry !== "object") return null
+      const obj = entry as Record<string, unknown>
       const displayName =
-        typeof entry.displayName === "string" && entry.displayName.trim()
-          ? entry.displayName.trim()
-          : typeof entry.canonicalName === "string"
-            ? entry.canonicalName.trim()
-            : ""
+        (typeof obj.displayName === "string" && obj.displayName.trim()) ||
+        (typeof obj.name === "string" && obj.name.trim()) ||
+        (typeof obj.canonicalName === "string" && obj.canonicalName.trim()) ||
+        ""
       const canonicalName = normalizeCanonicalName(
-        typeof entry.canonicalName === "string" && entry.canonicalName.trim()
-          ? entry.canonicalName
-          : displayName,
+        (typeof obj.canonicalName === "string" && obj.canonicalName.trim()) || displayName,
       )
-      const quantity =
-        typeof entry.quantity === "number" && Number.isFinite(entry.quantity) && entry.quantity > 0
-          ? entry.quantity
-          : 1
-      const unit = typeof entry.unit === "string" && entry.unit.trim() ? entry.unit.trim() : "pcs"
+      if (!canonicalName) return null
+      const quantity = parsePositiveNumber(obj.quantity, 1)
+      const unit = typeof obj.unit === "string" && obj.unit.trim() ? obj.unit.trim() : "pcs"
       return { canonicalName, displayName: displayName || canonicalName, quantity, unit }
     })
-    .filter((item) => {
-      if (!item.canonicalName || seen.has(item.canonicalName)) return false
+    .filter((item): item is MealPlanIngredient => {
+      if (!item || !item.canonicalName || seen.has(item.canonicalName)) return false
       seen.add(item.canonicalName)
       return true
     })
 
-  if (menu.length === 0) {
-    throw new Error("On-device Nano returned an incomplete local plan draft. Please retry or enrich online.")
-  }
+  const derivedIngredients: MealPlanIngredient[] = Array.from(
+    new Set(menu.flatMap((d) => d.ingredients)),
+  )
+    .map((name) => ({
+      canonicalName: normalizeCanonicalName(name),
+      displayName: name,
+      quantity: 1,
+      unit: "pcs",
+    }))
+    .filter((item) => Boolean(item.canonicalName))
 
-  const finalIngredients =
+  const finalIngredients: MealPlanIngredient[] =
     requiredIngredients.length > 0
       ? requiredIngredients
-      : Array.from(new Set(menu.flatMap((d) => d.ingredients))).map((name) => ({
-          canonicalName: normalizeCanonicalName(name),
-          displayName: name,
-          quantity: 1,
-          unit: "pcs",
-        }))
+      : derivedIngredients.length > 0
+        ? derivedIngredients
+        : menu.map((dish) => ({
+            canonicalName: normalizeCanonicalName(dish.name) || "main-ingredient",
+            displayName: dish.name,
+            quantity: input.servings,
+            unit: "pcs",
+          }))
 
   return {
     id: generateReadablePlanId(),
@@ -137,33 +282,60 @@ export function parseBasicLocalCookFallback(
   plan: MealPlan,
 ): CookingPlan {
   const record = tryExtractJson(rawText)
-  const rawMenu = Array.isArray(record?.finalMenu) ? record.finalMenu : []
-  const finalMenu = rawMenu
-    .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === "object"))
-    .map((entry) => ({
-      name: typeof entry.name === "string" && entry.name.trim() ? entry.name.trim() : "Home Dish",
-      description:
-        typeof entry.description === "string" && entry.description.trim()
-          ? entry.description.trim()
-          : "Basic offline cooking draft.",
-      servings:
-        typeof entry.servings === "number" && entry.servings > 0
-          ? Math.round(entry.servings)
-          : plan.servings,
-      instructions: Array.isArray(entry.instructions)
-        ? entry.instructions.filter((v): v is string => typeof v === "string" && v.trim().length > 0)
-        : ["Prep ingredients and cook until done."],
-    }))
+  const rawMenu = extractRawArray(record, ["finalMenu", "menu", "dishes", "recipes"])
+  const parsedMenu = rawMenu
+    .map((entry) => {
+      if (typeof entry === "string" && entry.trim()) {
+        return {
+          name: entry.trim(),
+          description: "Basic offline cooking draft.",
+          servings: plan.servings,
+          instructions: ["Prep ingredients and cook until done."],
+        }
+      }
+      if (!entry || typeof entry !== "object") return null
+      const obj = entry as Record<string, unknown>
+      const name =
+        (typeof obj.name === "string" && obj.name.trim()) ||
+        (typeof obj.title === "string" && obj.title.trim()) ||
+        "Home Dish"
+      const instructions = Array.isArray(obj.instructions)
+        ? obj.instructions.filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+        : []
+      return {
+        name,
+        description:
+          typeof obj.description === "string" && obj.description.trim()
+            ? obj.description.trim()
+            : "Basic offline cooking draft.",
+        servings: Math.round(parsePositiveNumber(obj.servings, plan.servings)),
+        instructions:
+          instructions.length > 0 ? instructions : ["Prep ingredients and cook until done."],
+      }
+    })
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
+
+  const finalMenu =
+    parsedMenu.length > 0
+      ? parsedMenu
+      : parseDishesFromPlainText(rawText).map((dish) => ({
+          name: dish.name,
+          description: dish.description,
+          servings: plan.servings,
+          instructions: [dish.description],
+        }))
 
   if (finalMenu.length === 0) {
-    throw new Error("On-device Nano returned an incomplete local cooking draft. Please retry or enrich online.")
+    throw new Error(
+      "On-device Nano returned an incomplete local cooking draft. Please retry or enrich online.",
+    )
   }
 
-  const rawTimeline = Array.isArray(record?.timeline) ? record.timeline : []
+  const rawTimeline = extractRawArray(record, ["timeline", "steps"])
   const timeline = rawTimeline
     .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === "object"))
     .map((entry, idx) => ({
-      step: typeof entry.step === "number" && entry.step > 0 ? Math.round(entry.step) : idx + 1,
+      step: Math.round(parsePositiveNumber(entry.step, idx + 1)),
       timeRange:
         typeof entry.timeRange === "string" && entry.timeRange.trim()
           ? entry.timeRange.trim()
@@ -187,10 +359,9 @@ export function parseBasicLocalCookFallback(
           })),
         )
 
-  const totalEstimatedMinutes =
-    typeof record?.totalEstimatedMinutes === "number" && record.totalEstimatedMinutes > 0
-      ? Math.round(record.totalEstimatedMinutes)
-      : plan.prepTimeMinutes ?? 25
+  const totalEstimatedMinutes = Math.round(
+    parsePositiveNumber(record?.totalEstimatedMinutes, plan.prepTimeMinutes ?? 25),
+  )
 
   return {
     id: `cook-local-${Date.now()}`,
