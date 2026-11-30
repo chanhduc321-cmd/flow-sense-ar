@@ -9,9 +9,9 @@ import {
 
 export function buildBasicLocalPlanPrompt(input: PlanGenerationInput): string {
   return [
-    "Create a simple home meal plan with 2 dishes.",
+    "Create a simple home meal plan with 2 dishes using realistic household quantities (e.g. 1-2 tbsp oil, not cups).",
     "Return ONLY valid JSON without markdown:",
-    '{"menu":[{"name":"string","description":"short summary","ingredients":["string"]}],"requiredIngredients":[{"canonicalName":"lowercase","displayName":"string","quantity":1,"unit":"pcs"}]}',
+    '{"menu":[{"name":"string","description":"short summary","ingredients":["string"]}],"requiredIngredients":[{"canonicalName":"lowercase","displayName":"string","quantity":1,"unit":"pcs|g|kg|ml|cup|tbsp|tsp|bunch|pack|clove"}]}',
     `Servings: ${input.servings}`,
     `PrepTime: ${input.prepTimeMinutes ?? 25} min`,
     `Preferences: ${input.preferences?.trim() || "Simple everyday meal"}`,
@@ -32,7 +32,7 @@ export function buildBasicLocalCookPrompt(
   )
 
   return [
-    "Create a concise step-by-step cooking draft using available ingredients.",
+    "Create a concise step-by-step cooking draft using ONLY the confirmed Inventory (plus basic water, salt, pepper, oil). If any ingredient for the dish is not in Inventory, mention it clearly in notes.",
     "Return ONLY valid JSON without markdown:",
     '{"finalMenu":[{"name":"string","description":"short","servings":2,"instructions":["step 1","step 2"]}],"timeline":[{"step":1,"timeRange":"0-10m","action":"string","dish":"string"}],"totalEstimatedMinutes":25,"notes":"short tip"}',
     `Dishes: ${dishes.join(", ")}`,
