@@ -1,12 +1,16 @@
-const CACHE_NAME = "flowsense-ar-v11"
+const APP_CACHE = "flowsense-ar-v12"
+const VISION_CACHE = "flowsense-vision-v1"
 
 const APP_ROUTES = ["/", "/plan", "/scan", "/adapt", "/cook"]
 
-const PRECACHE_STATIC_URLS = [
+const PRECACHE_APP_STATIC_URLS = [
   "/manifest.webmanifest",
   "/icon.svg",
   "/scenes/counter-wide.webp",
   "/fridge-detector.mjs",
+]
+
+const PRECACHE_VISION_URLS = [
   "/fridge/model.onnx",
   "/fridge/classes.txt",
   "/fridge/ort.webgpu.min.mjs",
@@ -28,6 +32,10 @@ function isRscResponse(response) {
   return (response.headers.get("content-type") || "").toLowerCase().startsWith("text/x-component")
 }
 
+function isVisionAsset(pathname) {
+  return pathname.startsWith("/fridge/") || pathname.startsWith("/mediapipe/")
+}
+
 async function cacheHtmlRoutesResilient(cache, routes) {
   await Promise.allSettled(
     routes.map(async (route) => {
@@ -41,9 +49,13 @@ async function cacheHtmlRoutesResilient(cache, routes) {
   )
 }
 
-async function cacheUrlsResilient(cache, urls) {
+async function cacheUrlsResilient(cache, urls, skipIfCached = false) {
   await Promise.allSettled(
     urls.map(async (rawUrl) => {
+      if (skipIfCached) {
+        const existing = await cache.match(rawUrl, { ignoreVary: true })
+        if (existing) return
+      }
       const response = await fetch(rawUrl, { cache: "reload" })
       if (!response.ok) return
       const resolved = new URL(rawUrl, self.location.origin)
@@ -57,14 +69,13 @@ async function cacheUrlsResilient(cache, urls) {
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches
-      .open(CACHE_NAME)
-      .then(async (cache) => {
-        await cacheHtmlRoutesResilient(cache, APP_ROUTES)
+    Promise.all([caches.open(APP_CACHE), caches.open(VISION_CACHE)])
+      .then(async ([appCache, visionCache]) => {
+        await cacheHtmlRoutesResilient(appCache, APP_ROUTES)
 
         const chunks = new Set()
         for (const route of APP_ROUTES) {
-          const cachedRoute = await cache.match(route, { ignoreVary: true })
+          const cachedRoute = await appCache.match(route, { ignoreVary: true })
           if (!cachedRoute) continue
           const html = await cachedRoute.text()
           for (const match of html.matchAll(
@@ -75,7 +86,7 @@ self.addEventListener("install", (event) => {
         }
 
         if (chunks.size > 0) {
-          await cacheUrlsResilient(cache, [...chunks])
+          await cacheUrlsResilient(appCache, [...chunks])
         }
 
         // Also precache fonts/assets referenced via relative url(...) inside CSS chunks.
@@ -83,7 +94,7 @@ self.addEventListener("install", (event) => {
         for (const chunkUrl of chunks) {
           const resolvedChunk = new URL(chunkUrl, self.location.origin)
           if (!resolvedChunk.pathname.endsWith(".css")) continue
-          const cachedCss = await cache.match(chunkUrl, { ignoreVary: true })
+          const cachedCss = await appCache.match(chunkUrl, { ignoreVary: true })
           if (!cachedCss) continue
           const cssText = await cachedCss.text()
           for (const match of cssText.matchAll(/url\(\s*(['"]?)([^'")]+)\1\s*\)/g)) {
@@ -104,10 +115,12 @@ self.addEventListener("install", (event) => {
         }
 
         if (cssAssets.size > 0) {
-          await cacheUrlsResilient(cache, [...cssAssets])
+          await cacheUrlsResilient(appCache, [...cssAssets])
         }
 
-        await cacheUrlsResilient(cache, PRECACHE_STATIC_URLS)
+        await cacheUrlsResilient(appCache, PRECACHE_APP_STATIC_URLS)
+        // Persist heavy binary vision models & WASM in VISION_CACHE (skip if already downloaded).
+        await cacheUrlsResilient(visionCache, PRECACHE_VISION_URLS, true)
       })
       .finally(() => self.skipWaiting()),
   )
@@ -119,7 +132,9 @@ self.addEventListener("activate", (event) => {
       .keys()
       .then((keys) =>
         Promise.all(
-          keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key)),
+          keys
+            .filter((key) => key !== APP_CACHE && key !== VISION_CACHE)
+            .map((key) => caches.delete(key)),
         ),
       )
       .then(() => self.clients.claim()),
@@ -129,8 +144,7 @@ self.addEventListener("activate", (event) => {
 function isImmutableAsset(pathname) {
   return (
     pathname.startsWith("/_next/static/") ||
-    pathname.startsWith("/fridge/") ||
-    pathname.startsWith("/mediapipe/") ||
+    isVisionAsset(pathname) ||
     pathname.startsWith("/scenes/") ||
     pathname === "/fridge-detector.mjs" ||
     pathname === "/icon.svg" ||
@@ -156,6 +170,7 @@ self.addEventListener("fetch", (event) => {
 
   // 1. Cache-first for hashed Next.js static chunks, fonts, vision models, WASM, and icons.
   if (isImmutableAsset(url.pathname)) {
+    const targetCache = isVisionAsset(url.pathname) ? VISION_CACHE : APP_CACHE
     event.respondWith(
       caches.match(request, { ignoreVary: true }).then(async (cached) => {
         if (cached) return cached
@@ -165,7 +180,7 @@ self.addEventListener("fetch", (event) => {
         if (response.ok) {
           const copy = response.clone()
           const pathCopy = url.search ? response.clone() : null
-          void caches.open(CACHE_NAME).then(async (cache) => {
+          void caches.open(targetCache).then(async (cache) => {
             await cache.put(request, copy)
             if (pathCopy) await cache.put(url.pathname, pathCopy)
           })
@@ -183,7 +198,7 @@ self.addEventListener("fetch", (event) => {
         .then((response) => {
           if (response.ok && isRscResponse(response) && url.searchParams.has("_rsc")) {
             const copy = response.clone()
-            void caches.open(CACHE_NAME).then((cache) => cache.put(request, copy))
+            void caches.open(APP_CACHE).then((cache) => cache.put(request, copy))
           }
           return response
         })
@@ -208,7 +223,7 @@ self.addEventListener("fetch", (event) => {
         .then((response) => {
           if (response.ok && isHtmlResponse(response)) {
             const copy = response.clone()
-            void caches.open(CACHE_NAME).then((cache) => cache.put(url.pathname, copy))
+            void caches.open(APP_CACHE).then((cache) => cache.put(url.pathname, copy))
           }
           return response
         })
@@ -229,7 +244,7 @@ self.addEventListener("fetch", (event) => {
       .then((response) => {
         if (response.ok) {
           const copy = response.clone()
-          void caches.open(CACHE_NAME).then((cache) => cache.put(request, copy))
+          void caches.open(APP_CACHE).then((cache) => cache.put(request, copy))
         }
         return response
       })
