@@ -29,6 +29,13 @@ function getOnlineSnapshot() {
   return typeof navigator !== "undefined" ? navigator.onLine : true
 }
 
+const REQUIRED_OFFLINE_ROUTES = ["/", "/plan", "/scan", "/adapt", "/cook"] as const
+const REQUIRED_OFFLINE_ASSETS = [
+  "/fridge/model.onnx",
+  "/mediapipe/efficientdet_lite0.tflite",
+  "/mediapipe/wasm/vision_wasm_internal.wasm",
+] as const
+
 const EMPTY_STATS: TelemetryStats = {
   onDeviceCount: 0,
   cloudCount: 0,
@@ -54,22 +61,45 @@ export function InferenceMonitor({ embedded = false }: { embedded?: boolean }) {
   useEffect(() => {
     let active = true
 
+    async function verifyCacheReadiness() {
+      if (!("caches" in window)) return
+      try {
+        const [routeMatches, assetMatches] = await Promise.all([
+          Promise.all(
+            REQUIRED_OFFLINE_ROUTES.map((route) => caches.match(route, { ignoreVary: true })),
+          ),
+          Promise.all(
+            REQUIRED_OFFLINE_ASSETS.map((asset) => caches.match(asset, { ignoreVary: true })),
+          ),
+        ])
+        if (active) {
+          setOfflineReady(routeMatches.every(Boolean) && assetMatches.every(Boolean))
+        }
+      } catch {
+        // Ignore Cache Storage errors in restricted contexts.
+      }
+    }
+
     async function checkOfflineCache() {
       if (!("serviceWorker" in navigator)) return
       try {
         await navigator.serviceWorker.register("/sw.js")
-        if ("caches" in window) {
-          const hasYolo = await caches.match("/fridge/model.onnx")
-          const hasModel = await caches.match("/mediapipe/efficientdet_lite0.tflite")
-          const hasWasm = await caches.match("/mediapipe/wasm/vision_wasm_internal.wasm")
-          if (active) setOfflineReady(Boolean(hasYolo && hasModel && hasWasm))
-        }
+        await verifyCacheReadiness()
+        await navigator.serviceWorker.ready
+        await verifyCacheReadiness()
       } catch {
         // Ignore service worker registration errors in unsupported contexts.
       }
     }
 
+    const onControllerChange = () => {
+      void verifyCacheReadiness()
+    }
+
     void checkOfflineCache()
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.addEventListener("controllerchange", onControllerChange)
+    }
     void loadTelemetry()
       .then((saved) => {
         if (active && saved) setStats(saved)
@@ -102,6 +132,9 @@ export function InferenceMonitor({ embedded = false }: { embedded?: boolean }) {
 
     return () => {
       active = false
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.removeEventListener("controllerchange", onControllerChange)
+      }
       window.removeEventListener(TELEMETRY_EVENT, onTelemetry)
       window.removeEventListener(FPS_EVENT, onFps)
       window.removeEventListener(ROUTING_EVENT, onRouting)
