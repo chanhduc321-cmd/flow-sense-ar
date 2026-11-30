@@ -4,11 +4,13 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEv
 import Link from "next/link"
 import {
   ArrowRight,
+  Check,
   ChefHat,
   Cloud,
   Cpu,
   Hash,
   House,
+  Loader2,
   PackageCheck,
   RefreshCw,
   RotateCcw,
@@ -16,11 +18,12 @@ import {
   Sparkles,
   User,
   Wrench,
+  X,
 } from "lucide-react"
 import { ProfileOnboardingModal } from "@/components/ProfileOnboardingModal"
 import { RoutingStatusBar, useRoutingPrefs } from "@/components/RoutingStatusBar"
 import { generateInitialPlan } from "@/lib/ai-router"
-import { evaluateContext } from "@/lib/context-evaluator"
+import { evaluateContext, type RoutingDecision } from "@/lib/context-evaluator"
 import {
   checkNanoAvailability,
   isFirebaseConfigured,
@@ -67,6 +70,9 @@ export function PlanWorkspace() {
   const [nanoStatus, setNanoStatus] = useState<NanoAvailability>("unsupported")
   const [latencyMs, setLatencyMs] = useState<number | null>(null)
   const [isRunning, setIsRunning] = useState(false)
+  const [activeDecision, setActiveDecision] = useState<RoutingDecision | null>(null)
+  const [generationStage, setGenerationStage] = useState<"inferring" | "saving">("inferring")
+  const [elapsedMs, setElapsedMs] = useState(0)
   const [error, setError] = useState("")
   const { cloudConsent, preference, grantCloudConsent, updatePreference } = useRoutingPrefs()
   const isOnline = useSyncExternalStore(subscribeOnline, getOnlineSnapshot, () => true)
@@ -100,6 +106,17 @@ export function PlanWorkspace() {
       abortRef.current?.abort()
     }
   }, [])
+
+  useEffect(() => {
+    if (!isRunning) return
+    const startedAt = performance.now()
+    const timer = window.setInterval(() => {
+      setElapsedMs(Math.round(performance.now() - startedAt))
+    }, 100)
+    return () => {
+      window.clearInterval(timer)
+    }
+  }, [isRunning])
 
   const parsedPrepTime = Number.parseInt(prepTimeMinutes, 10)
   const constraintCount =
@@ -151,6 +168,9 @@ export function PlanWorkspace() {
     abortRef.current = controller
 
     setError("")
+    setActiveDecision(decision)
+    setGenerationStage("inferring")
+    setElapsedMs(0)
     setIsRunning(true)
 
     try {
@@ -164,6 +184,7 @@ export function PlanWorkspace() {
         },
         { signal: controller.signal, decision },
       )
+      setGenerationStage("saving")
       setPlan(result.plan)
       setInferenceSource(result.inferenceSource)
       setIsBasicLocalDraft(result.isBasicLocalDraft)
@@ -179,6 +200,7 @@ export function PlanWorkspace() {
       )
     } finally {
       setIsRunning(false)
+      setActiveDecision(null)
     }
   }
 
@@ -515,6 +537,127 @@ export function PlanWorkspace() {
           setProfileModalOpen(false)
         }}
       />
+
+      {isRunning && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Generating meal plan"
+          className="fixed inset-0 z-50 grid place-items-center bg-[#060d0a]/75 p-4 backdrop-blur-sm"
+        >
+          {(() => {
+            const isNano = activeDecision?.mode === "only_on_device"
+            const elapsedLabel = `${(elapsedMs / 1000).toFixed(1)}s`
+            return (
+              <div className="w-full max-w-md rounded-2xl border border-[#315442] bg-[#101d17] p-5 shadow-2xl">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <span
+                      className={`relative inline-grid h-11 w-11 shrink-0 place-items-center rounded-2xl border ${
+                        isNano
+                          ? "border-[#78f5b8]/40 bg-[#142a20] text-[#78f5b8]"
+                          : "border-sky-300/40 bg-sky-950/50 text-sky-300"
+                      }`}
+                    >
+                      <span
+                        className={`absolute inset-0 animate-ping rounded-2xl ${
+                          isNano ? "bg-[#78f5b8]/20" : "bg-sky-300/20"
+                        }`}
+                      />
+                      {isNano ? (
+                        <Cpu className="relative h-5 w-5" aria-hidden="true" />
+                      ) : (
+                        <Cloud className="relative h-5 w-5" aria-hidden="true" />
+                      )}
+                    </span>
+                    <div>
+                      <h2 className="text-sm font-extrabold text-[#effaf5]">
+                        {isNano ? "Calling Gemini Nano (On-Device)" : "Calling Gemini Cloud"}
+                      </h2>
+                      <p className="mt-0.5 text-xs text-[#a1b6ab]">
+                        {isNano
+                          ? "ONLY_ON_DEVICE · Running locally with zero network"
+                          : "ONLY_IN_CLOUD · Firebase AI Logic"}
+                      </p>
+                    </div>
+                  </div>
+                  <span className="tabular-nums rounded-lg border border-[#254036] bg-[#0c1712] px-2.5 py-1 font-mono text-xs font-bold text-[#78f5b8]">
+                    {elapsedLabel}
+                  </span>
+                </div>
+
+                <ol aria-live="polite" className="mt-4 space-y-2.5 text-xs">
+                  <li className="flex items-center gap-2.5 rounded-xl border border-[#254036] bg-[#0c1712] px-3 py-2.5">
+                    <span className="inline-grid h-5 w-5 shrink-0 place-items-center rounded-full bg-[#78f5b8]/20 text-[#78f5b8]">
+                      <Check className="h-3 w-3" aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="font-semibold text-[#effaf5]">Context &amp; routing evaluated</p>
+                      {activeDecision && (
+                        <p className="truncate text-[11px] text-[#a1b6ab]">
+                          {activeDecision.badgeLabel} · Score {activeDecision.complexityScore}/100
+                        </p>
+                      )}
+                    </div>
+                  </li>
+
+                  <li className="flex items-center gap-2.5 rounded-xl border border-[#315442] bg-[#142a20]/60 px-3 py-2.5">
+                    <span className="inline-grid h-5 w-5 shrink-0 place-items-center rounded-full bg-[#78f5b8]/20 text-[#78f5b8]">
+                      {generationStage === "inferring" ? (
+                        <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <Check className="h-3 w-3" aria-hidden="true" />
+                      )}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="font-semibold text-[#effaf5]">
+                        {isNano
+                          ? "Generating local meal draft with Gemini Nano…"
+                          : "Generating menu & shopping list with Gemini Cloud…"}
+                      </p>
+                      <p className="text-[11px] text-[#a1b6ab]">
+                        {isNano
+                          ? "On-device inference typically takes 10–25s on desktop"
+                          : `For ${servings} serving(s)${parsedPrepTime > 0 ? ` · ~${parsedPrepTime} min prep` : ""}`}
+                      </p>
+                    </div>
+                  </li>
+
+                  <li
+                    className={`flex items-center gap-2.5 rounded-xl border px-3 py-2.5 ${
+                      generationStage === "saving"
+                        ? "border-[#315442] bg-[#142a20]/60"
+                        : "border-[#254036] bg-[#0c1712] opacity-60"
+                    }`}
+                  >
+                    <span className="inline-grid h-5 w-5 shrink-0 place-items-center rounded-full bg-white/10 text-[#a1b6ab]">
+                      {generationStage === "saving" ? (
+                        <Loader2 className="h-3 w-3 animate-spin text-[#78f5b8]" aria-hidden="true" />
+                      ) : (
+                        <span className="h-1.5 w-1.5 rounded-full bg-[#6e877a]" />
+                      )}
+                    </span>
+                    <p className="font-semibold text-[#effaf5]">
+                      Validating JSON &amp; saving to IndexedDB
+                    </p>
+                  </li>
+                </ol>
+
+                <div className="mt-4 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => abortRef.current?.abort()}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#254036] bg-[#0c1712] px-3.5 py-2 text-xs font-semibold text-[#a1b6ab] hover:border-[#315442] hover:text-[#effaf5]"
+                  >
+                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )
+          })()}
+        </div>
+      )}
     </section>
   )
 }
