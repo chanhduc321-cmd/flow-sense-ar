@@ -69,6 +69,46 @@ export function captureVideoSnapshot(
   return { dataUrl, base64, mimeType: "image/jpeg", width, height }
 }
 
+export async function loadImageFileSnapshot(file: File): Promise<FrozenSnapshot | null> {
+  if (!file.type.startsWith("image/")) return null
+
+  const objectUrl = URL.createObjectURL(file)
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image()
+      el.onload = () => resolve(el)
+      el.onerror = () => reject(new Error("Could not decode image file"))
+      el.src = objectUrl
+    })
+
+    const srcW = img.naturalWidth
+    const srcH = img.naturalHeight
+    if (!srcW || !srcH) return null
+
+    const scale = srcW > MAX_SNAPSHOT_WIDTH ? MAX_SNAPSHOT_WIDTH / srcW : 1
+    const width = Math.round(srcW * scale)
+    const height = Math.round(srcH * scale)
+
+    const canvas = document.createElement("canvas")
+    canvas.width = width
+    canvas.height = height
+    const ctx = canvas.getContext("2d")
+    if (!ctx) return null
+
+    ctx.drawImage(img, 0, 0, width, height)
+
+    const dataUrl = canvas.toDataURL("image/jpeg", 0.82)
+    const base64 = dataUrl.split(",")[1] ?? ""
+    if (!base64) return null
+
+    return { dataUrl, base64, mimeType: "image/jpeg", width, height }
+  } catch {
+    return null
+  } finally {
+    URL.revokeObjectURL(objectUrl)
+  }
+}
+
 function parseBox2d(value: unknown): Box2D | undefined {
   if (!Array.isArray(value) || value.length !== 4) return undefined
   const nums = value.map((v) => Number(v))

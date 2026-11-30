@@ -9,6 +9,7 @@ import {
   ChevronDown,
   ChevronUp,
   Focus,
+  ImagePlus,
   Layers3,
   RefreshCw,
   Settings,
@@ -37,6 +38,7 @@ type ScannerHudChromeProps = {
   focusBusy: boolean
   onToggleListItem: (item: HudListItem) => void
   onShutter: () => void
+  onUploadImage: () => void
   onInventory: () => void
   onSettings: () => void
 }
@@ -52,6 +54,7 @@ export function ScannerHudChrome({
   focusBusy,
   onToggleListItem,
   onShutter,
+  onUploadImage,
   onInventory,
   onSettings,
 }: ScannerHudChromeProps) {
@@ -151,14 +154,26 @@ export function ScannerHudChrome({
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={onSettings}
-          aria-label="Camera & detector settings"
-          className="inline-grid h-9 w-9 shrink-0 place-items-center rounded-full border border-white/15 bg-black/40 text-white/90 backdrop-blur-md transition hover:bg-black/55"
-        >
-          <Settings className="h-4 w-4" aria-hidden="true" />
-        </button>
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={onUploadImage}
+            disabled={focusBusy}
+            aria-label="Upload photo for AI Focus Scan"
+            title="Upload photo"
+            className="inline-grid h-9 w-9 place-items-center rounded-full border border-white/15 bg-black/40 text-white/90 backdrop-blur-md transition hover:bg-black/55 disabled:opacity-45"
+          >
+            <ImagePlus className="h-4 w-4 text-[#78f5b8]" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={onSettings}
+            aria-label="Camera & detector settings"
+            className="inline-grid h-9 w-9 place-items-center rounded-full border border-white/15 bg-black/40 text-white/90 backdrop-blur-md transition hover:bg-black/55"
+          >
+            <Settings className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
       </div>
 
       {/* Bottom Snapchat-style dock: Inventory pill · Big Circular Shutter · Done → */}
