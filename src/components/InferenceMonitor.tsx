@@ -31,7 +31,12 @@ function getOnlineSnapshot() {
 
 const REQUIRED_OFFLINE_ROUTES = ["/", "/plan", "/scan", "/adapt", "/cook"] as const
 const REQUIRED_OFFLINE_ASSETS = [
+  "/fridge-detector.mjs",
   "/fridge/model.onnx",
+  "/fridge/classes.txt",
+  "/fridge/ort.webgpu.min.mjs",
+  "/fridge/ort-wasm-simd-threaded.jsep.mjs",
+  "/fridge/ort-wasm-simd-threaded.jsep.wasm",
   "/mediapipe/efficientdet_lite0.tflite",
   "/mediapipe/wasm/vision_wasm_internal.wasm",
 ] as const
@@ -61,8 +66,8 @@ export function InferenceMonitor({ embedded = false }: { embedded?: boolean }) {
   useEffect(() => {
     let active = true
 
-    async function verifyCacheReadiness() {
-      if (!("caches" in window)) return
+    async function verifyCacheReadiness(): Promise<boolean> {
+      if (!("caches" in window)) return false
       try {
         const [routeMatches, assetMatches] = await Promise.all([
           Promise.all(
@@ -72,21 +77,31 @@ export function InferenceMonitor({ embedded = false }: { embedded?: boolean }) {
             REQUIRED_OFFLINE_ASSETS.map((asset) => caches.match(asset, { ignoreVary: true })),
           ),
         ])
-        if (active) {
-          setOfflineReady(routeMatches.every(Boolean) && assetMatches.every(Boolean))
-        }
+        const ready = routeMatches.every(Boolean) && assetMatches.every(Boolean)
+        if (active) setOfflineReady(ready)
+        return ready
       } catch {
-        // Ignore Cache Storage errors in restricted contexts.
+        return false
       }
     }
+
+    let pollTimer: number | null = null
 
     async function checkOfflineCache() {
       if (!("serviceWorker" in navigator)) return
       try {
         await navigator.serviceWorker.register("/sw.js")
-        await verifyCacheReadiness()
+        if (await verifyCacheReadiness()) return
         await navigator.serviceWorker.ready
-        await verifyCacheReadiness()
+        if (await verifyCacheReadiness()) return
+        pollTimer = window.setInterval(() => {
+          void verifyCacheReadiness().then((ready) => {
+            if (ready && pollTimer !== null) {
+              window.clearInterval(pollTimer)
+              pollTimer = null
+            }
+          })
+        }, 2500)
       } catch {
         // Ignore service worker registration errors in unsupported contexts.
       }
@@ -132,6 +147,7 @@ export function InferenceMonitor({ embedded = false }: { embedded?: boolean }) {
 
     return () => {
       active = false
+      if (pollTimer !== null) window.clearInterval(pollTimer)
       if ("serviceWorker" in navigator) {
         navigator.serviceWorker.removeEventListener("controllerchange", onControllerChange)
       }
