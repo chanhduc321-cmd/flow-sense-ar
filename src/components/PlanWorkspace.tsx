@@ -136,7 +136,7 @@ export function PlanWorkspace() {
     [isOnline, nanoStatus, cloudConsent, preference, constraintCount, servings],
   )
 
-  async function runPlanGeneration(preferCloudEnrich = false) {
+  async function runPlanGeneration(preferCloudEnrich = false, bypassCache = false) {
     const decision = preferCloudEnrich
       ? evaluateContext({
           task: "plan",
@@ -182,7 +182,7 @@ export function PlanWorkspace() {
             Number.isFinite(parsedPrepTime) && parsedPrepTime > 0 ? parsedPrepTime : undefined,
           preferences: preferences.trim() || undefined,
         },
-        { signal: controller.signal, decision },
+        { signal: controller.signal, decision, bypassCache },
       )
       setGenerationStage("saving")
       setPlan(result.plan)
@@ -206,7 +206,7 @@ export function PlanWorkspace() {
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault()
-    await runPlanGeneration(false)
+    await runPlanGeneration(false, true)
   }
 
   async function handleStartNewPlan() {
@@ -458,11 +458,31 @@ export function PlanWorkspace() {
               )}
               {latencyMs !== null && <span className="tabular-nums text-[#a1b6ab]">· {latencyMs} ms</span>}
             </div>
-            <span className="tabular-nums text-[#a1b6ab]">
-              <strong className="font-mono text-[#78f5b8]">#{plan.id}</strong> · Dinner for{" "}
-              {plan.servings}
-              {plan.prepTimeMinutes ? ` · ~${plan.prepTimeMinutes} min` : ""}
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="tabular-nums text-[#a1b6ab]">
+                <strong className="font-mono text-[#78f5b8]">#{plan.id}</strong> · Dinner for{" "}
+                {plan.servings}
+                {plan.prepTimeMinutes ? ` · ~${plan.prepTimeMinutes} min` : ""}
+              </span>
+              <button
+                type="button"
+                onClick={() => void runPlanGeneration(false, true)}
+                disabled={isRunning || routingDecision.action === "blocked_offline"}
+                className="inline-flex items-center gap-1 rounded-lg border border-[#315442] bg-[#142a20] px-2.5 py-1.5 font-semibold text-[#78f5b8] hover:bg-[#1d3a2c] disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <RefreshCw className={`h-3 w-3 ${isRunning ? "animate-spin" : ""}`} aria-hidden="true" />
+                Regenerate
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleStartNewPlan()}
+                disabled={isRunning}
+                className="inline-flex items-center gap-1 rounded-lg border border-red-400/30 bg-red-950/25 px-2.5 py-1.5 font-semibold text-red-200 hover:bg-red-950/45 disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                Clear Plan
+              </button>
+            </div>
           </div>
 
           <div className="grid gap-4 lg:grid-cols-2">
