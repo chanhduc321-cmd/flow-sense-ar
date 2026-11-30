@@ -367,12 +367,10 @@ export async function adaptMenuLocally(
 
   const cached = adaptationCache.get(cacheKey)
   if (cached) {
-    if (process.env.NODE_ENV === "development") {
-      console.info("[FlowSense AI · adaptMenuLocally] Cache hit", {
-        inferenceSource: cached.inferenceSource,
-        adaptation: cached.adaptation,
-      })
-    }
+    console.info("[FlowSense AI · adaptMenuLocally] Cache hit", {
+      inferenceSource: cached.inferenceSource,
+      adaptation: cached.adaptation,
+    })
     if (cached.inferenceSource !== "simulated") {
       await recordRealTelemetry(cached.inferenceSource, 0, true)
     }
@@ -419,12 +417,10 @@ export async function adaptMenuLocally(
     })
 
     const prompt = buildCompactAdaptationPrompt(plan, confirmed, missing)
-    if (process.env.NODE_ENV === "development") {
-      console.info("[FlowSense AI · adaptMenuLocally] Sending prompt", {
-        mode: effectiveMode,
-        prompt,
-      })
-    }
+    console.info("[FlowSense AI · adaptMenuLocally] Sending prompt", {
+      mode: effectiveMode,
+      prompt,
+    })
 
     const reqSignal = createRequestSignal(
       options.signal,
@@ -465,16 +461,14 @@ export async function adaptMenuLocally(
     const didFallback =
       effectiveMode === InferenceMode.PREFER_ON_DEVICE && actualSource === "in_cloud"
 
-    if (process.env.NODE_ENV === "development") {
-      console.info("[FlowSense AI · adaptMenuLocally] Response received", {
-        requestedMode: effectiveMode,
-        inferenceSource: actualSource,
-        didFallback,
-        latencyMs,
-        usageMetadata: result.response.usageMetadata,
-        rawText,
-      })
-    }
+    console.info("[FlowSense AI · adaptMenuLocally] Response received", {
+      requestedMode: effectiveMode,
+      inferenceSource: actualSource,
+      didFallback,
+      latencyMs,
+      usageMetadata: result.response.usageMetadata,
+      rawText,
+    })
 
     const adaptation: MenuAdaptation = {
       ...parseAdaptationJson(rawText, missing),
@@ -647,7 +641,7 @@ function buildCloudJsonGenerationConfig(modelName: string): GenerationConfig {
 
 export async function generateInitialPlan(
   input: PlanGenerationInput,
-  options: { signal?: AbortSignal; decision?: RoutingDecision } = {},
+  options: { signal?: AbortSignal; decision?: RoutingDecision; bypassCache?: boolean } = {},
 ): Promise<GeneratePlanResult> {
   const effectiveMode = options.decision?.mode ?? InferenceMode.ONLY_IN_CLOUD
   const useLocalBasic = effectiveMode === InferenceMode.ONLY_ON_DEVICE
@@ -659,8 +653,12 @@ export async function generateInitialPlan(
     effectiveMode,
   })
 
-  const cached = planCache.get(cacheKey)
+  const cached = options.bypassCache ? undefined : planCache.get(cacheKey)
   if (cached) {
+    console.info("[FlowSense AI · generateInitialPlan] Cache hit", {
+      inferenceSource: cached.inferenceSource,
+      planId: cached.plan.id,
+    })
     if (cached.inferenceSource !== "simulated") {
       await recordRealTelemetry(cached.inferenceSource, 0, true)
     }
@@ -726,13 +724,11 @@ export async function generateInitialPlan(
           }),
         ].join("\n")
 
-    if (process.env.NODE_ENV === "development") {
-      console.info("[FlowSense AI · generateInitialPlan] Sending prompt", {
-        mode: effectiveMode,
-        model: useLocalBasic ? "gemini-nano" : cloudModel,
-        prompt,
-      })
-    }
+    console.info("[FlowSense AI · generateInitialPlan] Sending prompt", {
+      mode: effectiveMode,
+      model: useLocalBasic ? "gemini-nano" : cloudModel,
+      prompt,
+    })
 
     const reqSignal = createRequestSignal(
       options.signal,
@@ -765,14 +761,12 @@ export async function generateInitialPlan(
         ? "on_device"
         : "in_cloud"
 
-    if (process.env.NODE_ENV === "development") {
-      console.info("[FlowSense AI · generateInitialPlan] Response received", {
-        inferenceSource: actualSource,
-        latencyMs,
-        usageMetadata: result.response.usageMetadata,
-        rawText,
-      })
-    }
+    console.info("[FlowSense AI · generateInitialPlan] Response received", {
+      inferenceSource: actualSource,
+      latencyMs,
+      usageMetadata: result.response.usageMetadata,
+      rawText,
+    })
 
     const plan = useLocalBasic
       ? parseBasicLocalPlanFallback(rawText, input)
@@ -1033,13 +1027,11 @@ export async function generateFinalCookingPlan(
           JSON.stringify(context),
         ].join("\n")
 
-    if (process.env.NODE_ENV === "development") {
-      console.info("[FlowSense AI · generateFinalCookingPlan] Sending prompt", {
-        mode: effectiveMode,
-        model: useLocalBasic ? "gemini-nano" : cloudModel,
-        prompt,
-      })
-    }
+    console.info("[FlowSense AI · generateFinalCookingPlan] Sending prompt", {
+      mode: effectiveMode,
+      model: useLocalBasic ? "gemini-nano" : cloudModel,
+      prompt,
+    })
 
     const reqSignal = createRequestSignal(
       options.signal,
@@ -1072,14 +1064,12 @@ export async function generateFinalCookingPlan(
         ? "on_device"
         : "in_cloud"
 
-    if (process.env.NODE_ENV === "development") {
-      console.info("[FlowSense AI · generateFinalCookingPlan] Response received", {
-        inferenceSource: actualSource,
-        latencyMs,
-        usageMetadata: result.response.usageMetadata,
-        rawText,
-      })
-    }
+    console.info("[FlowSense AI · generateFinalCookingPlan] Response received", {
+      inferenceSource: actualSource,
+      latencyMs,
+      usageMetadata: result.response.usageMetadata,
+      rawText,
+    })
 
     const cookingPlan: CookingPlan = useLocalBasic
       ? parseBasicLocalCookFallback(rawText, plan)
